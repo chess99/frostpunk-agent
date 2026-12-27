@@ -55,6 +55,7 @@ class Session:
             "panel",
             "teams",
             "research",
+            "techs",
             "buildings",
             "deposits",
             "laws",

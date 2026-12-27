@@ -17,17 +17,24 @@ BUILDINGS = {
     "Tech": "灯塔 前哨队调度站 工作站 工厂 蒸汽枢纽",
     "Faith": "神龛 圣殿 祈祷室 信仰守护者 野外厨房",
 }
-ALIASES = {"医疗站": "救护站", "工作坊": "工作站", "猎人屋": "猎人小屋", "薄汤": "汤"}
+ALIASES = {
+    "医疗站": "救护站",
+    "工作坊": "工作站",
+    "猎人屋": "猎人小屋",
+    "薄汤": "汤",
+    "假肢": "义肢",
+    "私酿酒": "私酿威士忌酒",
+}
 LAW_GRID = {
     "决斗场": "-5,-2",
     "酒馆": "-8,-1",
     "应急班次": "0,-3",
     "延时班次": "0,-5",
-    "私酿酒": "-11,0",
+    "私酿威士忌酒": "-11,0",
     "决斗法": "-7,-4",
     "器官移植": "8,4",
     "养护所": "0,7",
-    "假肢": "0,9",
+    "义肢": "0,9",
     "汤": "-6,2",
     "食品添加剂": "-6,2",
     "根治疗法": "0,3",
@@ -161,8 +168,19 @@ class Navigator:
     def tech(self, target, commit=True):
         if commit and self.c.research() != "空闲":
             raise GameError("研究进行中")
+        from research import catalog
+
+        item = catalog(self.c).get(target)
+        if commit and item:
+            if item["状态"] != "待研究":
+                raise GameError(item["状态"])
+            if item["缺前置"]:
+                raise GameError("前置：" + "/".join(item["缺前置"]))
+            if item["缺资源"]:
+                raise GameError("缺资源：" + str(item["缺资源"]))
         q = self.open("tech")
-        order = list(dict.fromkeys([TECH_TABS.get(target, 1), 1, 2, 3, 4]))
+        tab = {"H": 1, "E": 2, "R": 3, "F": 4}.get(item["分支"] if item else "", 1)
+        order = list(dict.fromkeys([TECH_TABS.get(target, tab), 1, 2, 3, 4]))
         for idx in order:
             hits = by_text(q, target, "TECH_ENTRY") + by_text(q, target, "GOAL_ENTRY")
             if hits:
@@ -207,7 +225,7 @@ class Navigator:
     def labels(q, n):
         return "".join(q.labels.get(n.ptr, []))
 
-    def law(self, target, commit=True):
+    def law(self, target, commit=True, opened=None):
         if commit and self.signals.sample().cooldown:
             raise GameError("法典冷却中")
         # For entries outside the Chinese alias set, accept e.g. Shrine=神龛.
@@ -216,6 +234,7 @@ class Navigator:
         expected = expected or target
         target = {
             "神龛": "Shrine",
+            "晚间祈祷": "Evening of Prayers",
             "圣殿": "Temple",
             "祈祷室": "House of Prayer",
             "信仰守护者": "Faith keepers",
@@ -239,11 +258,43 @@ class Navigator:
             if name.startswith(("[Faith", "[Order")):
                 cat = "目的"
             grid = f"{self.c.num(obj + 136, 'i')},{self.c.num(obj + 140, 'i')}"
-        q = self.open("law")
+        q = opened or self.open("law")
+        if not opened:
+            time.sleep(0.46)
+            q = self.b.frame()
         if "CATEGORY_BUTTON" in q.names:
-            self.hit(one(by_text(q, cat, "CATEGORY_BUTTON"), cat))
+            self.hit(
+                one(by_text(q, cat, "CATEGORY_BUTTON"), cat), event=opened is not None
+            )
             q = self.wait(lambda f: "TECH_ENTRY" in f.names, 0.57)
         grid_x, grid_y = map(int, grid.split(","))
+        from control import drag
+
+        # Some entries (notably prostheses) are below the initial viewport.
+        for _ in range(3):
+            raw = [
+                n
+                for n in q.nodes
+                if n.name in ("TECH_ENTRY", "LEFT_OR_ENTRY", "RIGHT_OR_ENTRY")
+                and abs(n.x - (1300 + grid_x * 40)) <= 55
+                and abs(n.y - (1200 + grid_y * 50)) <= 15
+            ]
+            if not raw:
+                break
+            x, y = raw[0].center()
+            if 110 < x < 1160 and 85 < y < 660:
+                break
+            drag(
+                self.g,
+                (745, 480),
+                (
+                    745 + max(-350, min(350, 640 - x)),
+                    480 + max(-280, min(175, 360 - y)),
+                ),
+            )
+            q = self.b.frame()
+            if q.mode != "law":
+                raise GameError("法典已关闭")
         nodes = [
             n
             for n in q.buttons
@@ -263,7 +314,7 @@ class Navigator:
             if index:
                 # Clicking a node can move the law tree. Re-resolve its live position.
                 node = one([a for a in q.buttons if a.ptr == node.ptr], "互斥法律")
-            self.hit(node)
+            self.hit(node, event=opened is not None)
             q = self.wait(lambda f: bool(f.first("TECH_NAME_TEXT")), 0.55)
             actual = q.first("TECH_NAME_TEXT")
             if actual == expected or not commit and len(nodes) == 1:
@@ -276,7 +327,7 @@ class Navigator:
             raise GameError("请按实际法律名称签署，当前为" + actual)
         if q.first("COOLDOWN_ACTIVE_TEXT"):
             raise GameError("法典冷却中")
-        self.hit(q.named("ACTIVATE_SOCIOTECH_BUTTON"))
+        self.hit(q.named("ACTIVATE_SOCIOTECH_BUTTON"), event=opened is not None)
         self.wait(
             lambda f: f.mode != "law" or bool(f.first("COOLDOWN_ACTIVE_TEXT")), 0.55
         )
@@ -374,6 +425,53 @@ class Navigator:
             )
         return placed[0]
 
+    def upgrade(self, kind, amount):
+        """Use one menu visit to upgrade existing dwellings, cold periphery first."""
+        from layout import Layout, distance
+
+        buildings = list(self.c.buildings())
+        plan = Layout(buildings)
+        eligible = {"Tent", "Bunkhouse"} if kind == "房舍" else {"Tent"}
+        houses = [
+            (n, (x, z))
+            for n, o, x, z, _, _, busy in buildings
+            if not busy and self.c.building_type(n, o) in eligible
+        ]
+        houses.sort(
+            key=lambda pair: (plan.warm(pair[1]), -distance(plan.center, pair[1]))
+        )
+        if len(houses) < amount:
+            raise GameError(f"可升级住宅只剩 {len(houses)} 栋")
+        pan(self.c, *plan.center, self.guard)
+        self.prepare_build(kind)
+        done = 0
+        try:
+            for name, coords in houses:
+                if not self.c.ghost():
+                    break
+                pos = self.c.project(self.c.camera(), *coords)
+                if not pos:
+                    continue
+                from placement import preview
+
+                if not preview(self.c, pos, self.c.ghost()):
+                    continue
+                ghost_entity = self.g.value(self.c.ghost() + 24)
+                snap = tuple(self.g.value(ghost_entity + i, "f") for i in (256, 264))
+                if distance(coords, snap) > 4:
+                    continue
+                result = self.b.place(*coords)
+                if name not in result.get("升级", []):
+                    break
+                done += 1
+                if done == amount:
+                    break
+        finally:
+            if self.c.ghost():
+                self.close()
+        if done != amount:
+            raise GameError(f"已下单 {done}/{amount} 栋，余下住宅需要资源或调整镜头")
+
     def road(self, points):
         self.city()
         pos = [self.c.project(self.c.camera(), x, z) for x, z in points]
@@ -440,9 +538,13 @@ class Navigator:
                     if str(error) != "预选目标已改变":
                         raise
                     continue
-                return self.wait(
-                    lambda f: f.mode == "building" and self.c.selected() == obj, 0.3
-                )
+                time.sleep(0.38)
+                q = self.b.frame()
+                if q.mode == "building" and self.c.selected() == obj:
+                    return q
+                if q.mode == "city" and self.c.selected() == 0:
+                    continue
+                raise GameError("未选中指定建筑，已停止")
         raise GameError("目标建筑被遮挡")
 
     def staff(self, name, role, count, reserve=0, maintain=False):
@@ -531,6 +633,74 @@ class Navigator:
             raise GameError("岗位调配超限")
         self.close()
 
+    def cook(self, kitchen, item):
+        q = self.select(kitchen)
+        for entry in q.nodes:
+            if entry.name != "BLUEPRINT_ENTRY":
+                continue
+            click(self.g, entry.center(), True)
+            if item not in self.b.frame().values("TOOLTIP", "TITLE_TEXT"):
+                continue
+            if not entry.flags & 64:
+                self.hit(entry)
+            self.close()
+            return
+        raise GameError("当前伙房无此配方")
+
+    def produce(self, factory, item, amount):
+        q = self.select(factory)
+        for entry in q.nodes:
+            if entry.name != "BLUEPRINT_ENTRY":
+                continue
+            click(self.g, entry.center(), True)
+            if item not in self.b.frame().values("TOOLTIP", "TITLE_TEXT"):
+                continue
+            if not entry.flags & 64:
+                self.hit(entry)
+            q = self.wait(
+                lambda f, ptr=entry.ptr: any(
+                    n.ptr == ptr and n.flags & 64 for n in f.nodes
+                )
+            )
+            for _ in range(amount):
+                increase = q.named("INCREASE_BUTTON", "BLUEPRINT_ENTRY")
+                if (
+                    entry.ptr not in {a.ptr for a in increase.lineage()}
+                    or not increase.flags & 8
+                ):
+                    raise GameError("生产队列不可用")
+                self.hit(increase)
+            self.close()
+            return
+        raise GameError("工厂尚不能生产" + item)
+
+    def ability(self, name, label=None):
+        q = self.select(name)
+        options = {}
+        for item in q.buttons:
+            if item.name != "ABILITY":
+                continue
+            click(self.g, item.center(), True, settle=0.46)
+            hud = self.b.frame()
+            titles = hud.values("TOOLTIP", "TITLE_TEXT")
+            if len(titles) != 1:
+                continue
+            title = titles[0]
+            options[title] = {
+                "可用": bool(item.flags & 8),
+                "说明": hud.values("TOOLTIP", "DESCRIPTION_TEXT"),
+            }
+            if label and title == label and item.flags & 8:
+                self.hit(item)
+                after = self.b.frame()
+                if after.mode == "building":
+                    self.close(after)
+                return None
+        self.close()
+        if label:
+            raise GameError("技能不可用或冷却中：" + label)
+        return options
+
     def heat(self, level):
         q = self.select("Generator_000")
         control = q.find(
@@ -591,6 +761,37 @@ class Navigator:
 
     def deploy(self, identity, target):
         q, button = self.team_site(identity)
+        from control import drag
+
+        for _ in range(5):
+            candidate = one(
+                [
+                    n
+                    for n in q.nodes
+                    if n.kind == "UIButton"
+                    and any(
+                        k in n.path() for k in ("/CITY_SELECTOR/", "/SITE_SELECTOR/")
+                    )
+                    and target in q.labels.get(n.ptr, [])
+                ],
+                target,
+            )
+            x, y = candidate.center()
+            if 65 < x < 820 and 90 < y < 620:
+                break
+            drag(
+                self.g,
+                (550, 386),
+                (
+                    550 + max(-300, min(300, 530 - x)),
+                    386 + max(-265, min(230, 355 - y)),
+                ),
+            )
+            q = self.b.frame()
+            if not q.world or not button(q).flags & 64:
+                raise GameError("地图已切换")
+        else:
+            raise GameError("地点仍在视野外")
         dest = q.find(target)
         if not any(s in dest.path() for s in ("/SITE_SELECTOR/", "/CITY_SELECTOR/")):
             raise GameError("目的地无效")
@@ -598,6 +799,19 @@ class Navigator:
         q = self.wait(
             lambda f: "CONFIRM" in f.names or bool(f.values("SIMPLE_TOOLTIP")), 0.55
         )
+        for dx, dy in ((10, -14), (-10, -10), (0, 9)):
+            if target in q.values("EXT_WORLD_MAP_SELECTION_PANEL", "TEXT_NAME"):
+                break
+            if not button(q).flags & 64 or "CONFIRM" not in q.names:
+                break
+            # Hit boxes overlap on crowded maps. Re-target only the preview;
+            # confirmation stays gated by both the team and the displayed name.
+            dest = q.find(target)
+            x, y = dest.center()
+            if not (40 < x < 820 and 90 < y < 635):
+                break
+            click(self.g, (x + dx, y + dy), guard=self.guard, settle=0.58)
+            q = self.b.frame()
         if target not in q.values("EXT_WORLD_MAP_SELECTION_PANEL", "TEXT_NAME"):
             raise GameError("目的地未匹配 " + " ".join(q.values("SIMPLE_TOOLTIP")))
         if not button(q).flags & 64:

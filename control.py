@@ -69,6 +69,21 @@ def click(game, pos, hover=False, *, settle=None, guard=None):
     time.sleep(settle if settle is not None else (0.55 if hover else 0.42))
 
 
+def drag(game, start, end):
+    """Right-drag the in-game law tree or frostland map."""
+    click(game, start, True, settle=0.05)
+    u = foreground(game)
+    u.mouse_event(8, 0, 0, 0, 0)
+    try:
+        for i in range(1, 17):
+            pt = point(game, *(a + round((b - a) * i / 16) for a, b in zip(start, end)))
+            u.SetCursorPos(pt.x, pt.y)
+            time.sleep(0.022)
+    finally:
+        u.mouse_event(16, 0, 0, 0, 0)
+    time.sleep(0.5)
+
+
 def key(game, keycode, hold=0.06, settle=0.4):
     u = foreground(game)
     scan = u.MapVirtualKeyW(keycode, 0)

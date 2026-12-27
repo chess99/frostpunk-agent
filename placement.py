@@ -11,9 +11,14 @@ from memory import GameError
 def pan(city, x, z, guard):
     for _ in range(10):
         guard()
-        pos = city.screen(city.camera(), x, z)
+        matrix = city.camera()
+        pos = city.screen(matrix, x, z)
         if pos is None:
-            break
+            # Off-axis camera can put the opposite crater rim behind the near
+            # plane. Use the direction in view space before dividing by depth.
+            right = x * matrix[0] + z * matrix[8] + matrix[12]
+            up = x * matrix[1] + z * matrix[9] + matrix[13]
+            pos = (640 + right * 6, 360 - up * 6)
         dx, dy = pos[0] - 640, pos[1] - 360
         if abs(dx) < 180 and abs(dy) < 135:
             return

@@ -267,6 +267,20 @@ class Turn:
                     break
                 if queued[0] in ("staff", "shift") and queued[1] == "new":
                     queued[1] = added
+        elif op == "depot":
+            panel = nav.select(args[0])
+            nav.hit(panel.find(args[1], "ITEM"))
+            nav.close()
+        elif op == "ability":
+            nav.ability(" ".join(args[:-1]), args[-1])
+        elif op == "abilities":
+            return {"技能": nav.ability(name)}
+        elif op == "cook":
+            nav.cook(*args)
+        elif op == "produce":
+            nav.produce(args[0], args[1], int(args[2]))
+        elif op == "upgrade":
+            nav.upgrade(args[0], int(args[1]))
         elif op == "heat":
             nav.heat(int(name))
         elif op == "heater":
@@ -315,6 +329,13 @@ class Turn:
             reasons = d.observe(initial)
             result = d.packet(initial, reasons, True)
             result["任务"] = q.values("EXT_QUEST_PANEL")
+            result["天气预报"] = self.c.forecast()
+            result["前哨运输"] = self.c.incoming()
+            result["仓容"] = {
+                k: v
+                for k, v in self.c.capacity.items()
+                if k in ("煤", "木", "钢", "餐", "生食")
+            }
             if q.petitions():
                 result["市民请求"] = q.petitions()
             broken = self.c.isolated()
@@ -370,7 +391,7 @@ class Turn:
         decisions = Decisions(self.opts, self.state["memory"])
         if not initial.paused and not initial.modal:
             raise GameError("请先 pause")
-        if initial.modal and q.mode not in ("event", "dialog"):
+        if initial.modal and q.mode not in ("event", "dialog", "law"):
             raise GameError("请先退出菜单")
         if advance:
             self.save()
@@ -402,6 +423,7 @@ class Turn:
                     self.b.frame,
                     lambda panel: (
                         (panel.mode == "city" and not self.m.guard())
+                        or panel.mode == "law"
                         or (
                             panel.mode in ("dialog", "event")
                             and bool(panel.choices())
@@ -413,6 +435,23 @@ class Turn:
                 if q.mode == "city":
                     self.b.stop(self.m)
                     continue
+                if q.mode == "law":
+                    if self.jobs and self.jobs[0][0] == "law":
+                        job = self.jobs.pop(0)
+                        if advance:
+                            self.save(True)
+                        self.nav.law(" ".join(job[1:]), opened=q)
+                        self.b.stop(self.m)
+                        if advance:
+                            self.save()
+                        continue
+                    if advance:
+                        self.save()
+                    return {
+                        "决策": ["剧情已打开法典"],
+                        "法典": q.first("MAIN_CATEGORY_NAME_TEXT"),
+                        "可选": q.law_names(),
+                    }
                 if self.jobs and self.jobs[0][0] == "choose":
                     job = self.jobs.pop(0)
                     if advance:

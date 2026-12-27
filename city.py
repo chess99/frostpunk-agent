@@ -24,6 +24,7 @@ class City:
         self.system = game.system
         self.time = self.system(4)
         self.materials = {}
+        self.capacity = {}
         if not self.time or not self.system(63):
             raise GameError("请先进入城市，主菜单和读档期间不可用")
 
@@ -40,7 +41,7 @@ class City:
             raise GameError("资源表暂不可用")
         rows = self.g.require(ptr, 112 * count)
         for i in range(0, len(rows), 112):
-            obj, amount = unpack("<Qi", rows[i : i + 12])
+            obj, amount, capacity = unpack("<Qii", rows[i : i + 16])
             if obj not in self.materials:
                 name = self.g.name(obj)
                 if name:
@@ -48,6 +49,7 @@ class City:
             name = self.materials.get(obj)
             if name in MATERIALS:
                 items[MATERIALS[name]] = amount
+                self.capacity[MATERIALS[name]] = capacity
         if not {"煤", "木", "钢", "芯", "生食", "餐"} <= items.keys():
             raise GameError("资源表暂不可用")
         return items
@@ -68,6 +70,54 @@ class City:
                 continue
             x, _, z = unpack("<3f", self.g.require(o + 256, 12))
             yield n, kind, self.g.value(a + 88, "i"), round(x), round(z)
+
+    def incoming(self):
+        """Only count cargo currently on its way. Do not credit future supplies."""
+        self.resources()
+        defs = {
+            self.g.require(k + 8, 16): MATERIALS.get(v, v)
+            for k, v in self.materials.items()
+        }
+        scale = self.g.value(self.g.base + 0x2B95B80, "I") * 2**31
+        now = self.g.value(self.time + 176)
+        moving = dict(self.components(72))
+        result = []
+        for o, transport in self.components(107):
+            if o not in moving:
+                continue
+            end = self.g.value(moving[o] + 88)
+            eta = (
+                round((end - now) / scale, 1) if 0 < end - now < scale * 2400 else None
+            )
+            cargo = {}
+            for a in self.g.array(transport + 48, 20, 16):
+                guid, count = unpack("<16si", self.g.require(a, 20))
+                cargo[defs.get(guid, "物资")] = count
+            if cargo:
+                result.append(
+                    {"剩余时": eta, "运输": cargo}
+                    if eta is not None
+                    else {"未在途": cargo, "状态": "未确认卸货，请检查仓容"}
+                )
+        return result
+
+    def forecast(self):
+        """Expose only the forecast window shown to the player in A New Home."""
+        units = self.g.value(self.g.base + 0x2B95B80, "I") * 2**31
+        if not units:
+            return []
+        now = self.g.value(self.time + 176) / units
+        result = []
+        for cell in self.g.array(self.system(14) + 0x118, 16, 128):
+            date = self.g.value(cell) / units
+            if now < date < (int(now // 24) + 6) * 24:
+                weather = self.g.value(cell + 8)
+                degrees = -20 + 10 * self.g.value(weather + 84, "i")
+                if -200 <= degrees <= 0:
+                    result.append(
+                        f"D{int(date // 24) + 1} {int(date % 24):02}时 {degrees}°C"
+                    )
+        return result
 
     def isolated(self):
         # Byte 0x32 distinguishes a route to the generator from a local street.
@@ -192,18 +242,26 @@ class City:
                 x, y, z = unpack("<3f", data)
                 yield name, obj, x, z, y, workers.get(obj), obj in construction
 
+    def building_type(self, name, entity):
+        # The entity name survives an upgrade; the template is replaced.
+        path = self.g.name(self.num(entity + 40) + 32)
+        return path.rsplit("/", 1)[-1] if "/Buildings/" in path else name.split("*")[0]
+
     def list_buildings(self, query):
         buildings = list(self.buildings())
+        types = {n: self.building_type(n, o) for n, o, *_ in buildings}
         if not query:
-            return dict(Counter(n.split("*")[0] for n, *_ in buildings))
+            return dict(Counter(types.values()))
         matrix = self.camera()
         return [
             f"{n} {x:.0f},{z:.0f}"
+            + (f" →{types[n]}" if types[n] != n.split("*")[0] else "")
             + (f" 在岗{count}" if count is not None else "")
             + (" 施工" if work else "")
             + ("" if self.project(matrix, x, z, y) else " 屏外或遮挡")
             for n, _, x, z, y, count, work in buildings
             if query.lower() in n.lower()
+            or query.lower() in types[n].lower()
             or query == "*"
             or query == "施工"
             and work

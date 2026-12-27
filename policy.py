@@ -102,6 +102,7 @@ def parse(text):
             op
             in (
                 "build",
+                "upgrade",
                 "staff",
                 "research",
                 "law",
@@ -116,6 +117,11 @@ def parse(text):
                 "lots",
                 "petition",
                 "heat",
+                "produce",
+                "cook",
+                "ability",
+                "depot",
+                "abilities",
                 "site",
                 "move",
                 "disband",
@@ -151,6 +157,27 @@ def parse(text):
             check(len(args) >= 2 and args[-1] in ("on", "off"))
         elif op == "shift":
             check(len(args) >= 2 and args[-1] in ("long", "normal"))
+        elif op == "depot":
+            check(
+                len(args) == 2
+                and args[0].startswith("ResourceDepot*")
+                and args[1] in ("煤炭", "木材", "钢材", "生食材", "食物配给")
+            )
+        elif op == "ability":
+            check(len(args) >= 2)
+        elif op == "cook":
+            check(
+                len(args) == 2
+                and args[0].startswith("FoodProcessing*")
+                and args[1] in ("标准餐", "汤", "木屑餐")
+            )
+        elif op == "produce":
+            check(
+                len(args) == 3
+                and args[0].startswith("PrefabFactory*")
+                and args[1] in ("机器人", "义肢")
+                and 1 <= int(args[2]) <= 30
+            )
         elif op == "heat":
             check(len(args) == 1 and args[0] in ("0", "1", "2", "3", "4"))
         elif op == "site":
@@ -179,6 +206,12 @@ def parse(text):
             check(
                 len(args) == 1
                 and args[0] in ("law", "research", "world", "build", "teams")
+            )
+        elif op == "upgrade":
+            check(
+                len(args) == 2
+                and args[0] in ("工棚", "房舍")
+                and 1 <= int(args[1]) <= 24
             )
         elif op == "build":
             check(

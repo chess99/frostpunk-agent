@@ -8,7 +8,8 @@ from memory import GameError
 from panel import OPEN, Panel, require_one
 
 HELP = """turn 查看决策 | turn go 恢复 | turn 'research 工棚;build 帐篷 2' 下达并推进 | act '...' 只执行
-brief | delta | panel | events | buildings [类型/施工/空岗/*] | laws | research | teams
+play 'wait 6 arrival;explore 1' | act lots 建筑 | act site 建筑 x z | act upgrade 房舍 数量
+brief | delta | panel | events | buildings [类型/施工/空岗/*] | deposits | techs [科技名] | laws | research | teams
 open build/tech/law/economy/world/beacon/outpost | back | pick 名称或@编号 | hover 名称或@编号
 select 建筑ID | staff 工人/工程师/儿童/机器人 +1/-1/max/zero | tab 1..4
 tech 科技名 | research-start | law 格x,y | sign | build 建筑名 | sites [半径] | place x z
@@ -297,6 +298,10 @@ class Bridge:
         c = self.city
         if op == "help":
             return HELP
+        if op == "techs":
+            from research import options
+
+            return options(c, target)
         if op == "deposits":
             return [
                 f"{k}{n if n < 2147483647 else '∞'} {name} {x},{z}"
