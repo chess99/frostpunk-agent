@@ -119,6 +119,60 @@ class City:
                     )
         return result
 
+    def stress(self):
+        generator = next(self.components(143), None)
+        if not generator:
+            return None
+        ratio = self.g.value(generator[1] + 0x148, "f")
+        if not 0 <= ratio <= 1.001:
+            return None
+        return round(100 * ratio, 1)
+
+    def heating(self):
+        """Live heat-zone membership; separate from insulation and local heaters."""
+        from layout import HOUSING
+
+        zones = {o: a for o, a in self.components(151)}
+        emitters = []
+        for name, obj, source in self.entities(150):
+            radius = self.g.value(source + 48, "f")
+            if not isfinite(radius) or not 0 <= radius < 500:
+                raise GameError("热区半径不可用")
+            emitters.append(
+                (
+                    name,
+                    self.g.value(obj + 256, "f"),
+                    self.g.value(obj + 264, "f"),
+                    radius,
+                )
+            )
+        cold = []
+        warm = 0
+        outside = []
+        for name, obj, x, z, _, jobs, work in self.buildings():
+            if obj not in zones or work:
+                continue
+            active = self.g.value(zones[obj] + 49, "B")
+            if active not in (0, 1):
+                raise GameError("热区标志异常")
+            if self.building_type(name, obj) in HOUSING:
+                if active:
+                    warm += 1
+                else:
+                    cold.append(f"{name} {x:.0f},{z:.0f}")
+            elif (
+                not active
+                and jobs is not None
+                and not name.startswith(("RES_", "HuntersHut", "Materials_"))
+            ):
+                outside.append(f"{name} {x:.0f},{z:.0f}")
+        return {
+            "热源": [f"{n} {x:.0f},{z:.0f} r{r:g}" for n, x, z, r in emitters],
+            "入区住宅": warm,
+            "区外住宅": cold,
+            "区外工作场所": outside,
+        }
+
     def isolated(self):
         # Byte 0x32 distinguishes a route to the generator from a local street.
         works = {o for o, _ in self.components(141)}

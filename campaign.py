@@ -9,10 +9,19 @@ from signals import Signals, stamp
 from turn import event
 
 
-def elapsed(city):
-    return city.g.value(city.time + 176) / (
-        city.g.value(city.g.base + 0x2B95B80, "I") * 2**31
-    )
+def reached(s, until, start):
+    if until == "research":
+        return s.project == "空闲"
+    if until == "built":
+        return not s.works
+    if until == "law":
+        return s.cooldown == 0
+    if until == "arrival":
+        return any(
+            end is not None and s.routes.get(name) is None
+            for name, end in start.routes.items()
+        )
+    return False
 
 
 def report(bridge):
@@ -41,6 +50,7 @@ def report(bridge):
         "界面": q.mode,
         "暂停": s.paused,
         "温度": s.temp,
+        "能量塔压力%": s.stress,
         "预报": bridge.city.forecast(),
         "断路": bridge.city.isolated(),
         "人口": s.pop,
@@ -66,20 +76,10 @@ def advance(bridge, hours, until="", speed=3):
     limit = time.monotonic() + min(900, 30 + hours * 26)
 
     def done(s):
-        return (
-            s.hour >= target
-            or time.monotonic() >= limit
-            or until == "research"
-            and s.project == "空闲"
-            or until == "law"
-            and s.cooldown == 0
-            or until == "built"
-            and not s.works
-            or until == "arrival"
-            and any(
-                end and s.routes.get(name) is None for name, end in start.routes.items()
-            )
-        )
+        return s.hour >= target or time.monotonic() >= limit or reached(s, until, start)
+
+    def fulfilled(s):
+        return reached(s, until, start) if until else s.hour >= target
 
     for _ in range(20):
         if sensor.guard():
@@ -98,8 +98,9 @@ def advance(bridge, hours, until="", speed=3):
                 bridge.execute("choose " + choices[0][0])
                 continue
             return False
-        if done(sensor.sample()):
-            return True
+        snap = sensor.sample()
+        if done(snap):
+            return fulfilled(snap)
         if not city.paused():
             raise GameError("请先暂停")
         bridge.start(speed, sensor)
@@ -107,6 +108,12 @@ def advance(bridge, hours, until="", speed=3):
 
         def sample(s):
             nonlocal last_change
+            if (
+                s.stress is not None
+                and s.stress >= 85
+                and s.stress >= (start.stress or 0)
+            ):
+                return "过载风险"
             if done(s):
                 return "到点"
             if speed == 3 and time.monotonic() - last_change > 1.5 and not s.paused:
@@ -122,10 +129,10 @@ def advance(bridge, hours, until="", speed=3):
             )
         finally:
             bridge.stop(sensor)
-        if reason == "手动暂停":
+        if reason in ("手动暂停", "过载风险"):
             return False
         if reason == "到点" and not sensor.guard():
-            return True
+            return fulfilled(sensor.sample())
     return False
 
 
@@ -147,20 +154,15 @@ def schedule(bridge, text):
             if op.startswith("{"):
                 raise GameError("策略 JSON 用 turn 提交")
             parse(step)
-    for step in steps:
+    for index, step in enumerate(steps):
         op, *args = step.split()
         if op == "wait":
-            if len(args) not in (1, 2):
-                raise GameError("wait 小时 [research|built|law|arrival]")
-            hrs = float(args[0])
-            if (
-                not 0 < hrs <= 24
-                or len(args) > 1
-                and args[1] not in ("research", "built", "law", "arrival")
-            ):
-                raise GameError("等待参数无效")
-            if not advance(bridge, hrs, args[1] if len(args) > 1 else ""):
-                break
+            if not advance(bridge, float(args[0]), args[1] if len(args) > 1 else ""):
+                packet = report(bridge)
+                packet["中断于"] = step
+                if index + 1 < len(steps):
+                    packet["未执行"] = steps[index + 1 :]
+                return packet
         elif step == "back":
             bridge.execute("back")
         else:

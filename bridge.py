@@ -9,7 +9,9 @@ from panel import OPEN, Panel, require_one
 
 HELP = """turn 查看决策 | turn go 恢复 | turn 'research 工棚;build 帐篷 2' 下达并推进 | act '...' 只执行
 play 'wait 6 arrival;explore 1' | act lots 建筑 | act site 建筑 x z | act upgrade 房舍 数量
-brief | delta | panel | events | buildings [类型/施工/空岗/*] | deposits | techs [科技名] | laws | research | teams
+brief | delta | panel | events | buildings [类型/施工/空岗/*] | deposits | techs [科技名] | laws | research | teams | ending
+heating | act options needs/economy | act hub 枢纽ID 1/2/day/long/always | act overdrive on/off
+act district 建筑 数量 x z [清障] | act outpost start/recall 地名 | act explore 队伍ID
 open build/tech/law/economy/world/beacon/outpost | back | pick 名称或@编号 | hover 名称或@编号
 select 建筑ID | staff 工人/工程师/儿童/机器人 +1/-1/max/zero | tab 1..4
 tech 科技名 | research-start | law 格x,y | sign | build 建筑名 | sites [半径] | place x z
@@ -111,6 +113,26 @@ class Bridge:
                 return bool(self.pause().get("暂停"))
             time.sleep(0.03)
         return True
+
+    def after_event(self, monitor):
+        """Scripted beacon and storm sequences may take us to the map with time frozen."""
+        until = time.monotonic() + 16
+        returned = False
+        while not self.city.paused() and not monitor.guard():
+            panel = self.frame()
+            if panel.world and not returned and "ENTER_WORLD_MAP_BUTTON" in panel.names:
+                time.sleep(0.55)
+                if monitor.guard():
+                    break
+                self.press(self.frame().named("ENTER_WORLD_MAP_BUTTON"), delay=0.35)
+                returned = True
+            elif panel.mode == "city" and "BUTTON_PAUSE" in panel.names:
+                self.stop(monitor)
+                break
+            elif time.monotonic() >= until:
+                raise GameError("过场未结束，未确认暂停，请检查当前视图")
+            else:
+                time.sleep(0.16)
 
     def watch(self, seconds, speed):
         from signals import Signals, stamp
@@ -298,6 +320,8 @@ class Bridge:
         c = self.city
         if op == "help":
             return HELP
+        if op == "heating":
+            return c.heating()
         if op == "techs":
             from research import options
 
@@ -404,8 +428,13 @@ class Bridge:
                 for n in p.buttons
                 if n.name
                 == ("BUTTON_ADD_SLOT" if op == "recruit" else "BUTTON_DISBAND")
-                and "DEPLOY_PANEL" in n.path()
+                and ("DEPLOY_PANEL" if op == "recruit" else "UNIT_SLOT") in n.path()
+                and n.flags & 8
             ]
+            if not buttons:
+                raise GameError(
+                    "没有可用的组队或解散按钮，请检查调度站、队伍位置和资源"
+                )
             q = self.press(buttons[number(target or 1, 1, len(buttons)) - 1], delay=1.2)
             return {
                 "原队": before,
@@ -472,7 +501,7 @@ class Bridge:
                 while monitor.guard() and time.monotonic() < until:
                     time.sleep(0.04)
                 if not monitor.guard():
-                    self.stop(monitor)
+                    self.after_event(monitor)
                 time.sleep(0.28)
                 after = self.frame()
                 return after.brief() if after.mode == "city" else after.describe()

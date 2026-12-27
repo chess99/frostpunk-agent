@@ -103,6 +103,7 @@ def parse(text):
             in (
                 "build",
                 "upgrade",
+                "district",
                 "staff",
                 "research",
                 "law",
@@ -114,6 +115,8 @@ def parse(text):
                 "road",
                 "shift",
                 "heater",
+                "hub",
+                "overdrive",
                 "lots",
                 "petition",
                 "heat",
@@ -121,6 +124,7 @@ def parse(text):
                 "cook",
                 "ability",
                 "depot",
+                "outpost",
                 "abilities",
                 "site",
                 "move",
@@ -153,14 +157,24 @@ def parse(text):
             check(len(args) == 1)
         elif op == "petition":
             check(len(args) == 1 and args[0].startswith("@"))
+        elif op == "hub":
+            check(
+                len(args) == 2
+                and args[0].startswith("SteamHub*")
+                and args[1] in ("long", "day", "always", "1", "2")
+            )
+        elif op == "overdrive":
+            check(args in (["on"], ["off"]))
         elif op == "heater":
             check(len(args) >= 2 and args[-1] in ("on", "off"))
         elif op == "shift":
             check(len(args) >= 2 and args[-1] in ("long", "normal"))
+        elif op == "outpost":
+            check(len(args) == 2 and args[0] in ("start", "recall"))
         elif op == "depot":
             check(
                 len(args) == 2
-                and args[0].startswith("ResourceDepot*")
+                and args[0].startswith(("ResourceDepot*", "ResourceDepotBig*"))
                 and args[1] in ("煤炭", "木材", "钢材", "生食材", "食物配给")
             )
         elif op == "ability":
@@ -205,7 +219,14 @@ def parse(text):
         elif op == "options":
             check(
                 len(args) == 1
-                and args[0] in ("law", "research", "world", "build", "teams")
+                and args[0]
+                in ("law", "research", "world", "build", "teams", "economy", "needs")
+            )
+        elif op == "district":
+            check(
+                (len(args) == 4 or len(args) == 5 and args[-1] == "清障")
+                and 1 <= int(args[1]) <= 12
+                and all(abs(int(v)) <= 400 for v in args[2:4])
             )
         elif op == "upgrade":
             check(
@@ -269,6 +290,10 @@ class Decisions:
             self.history.append([s.hour, s.resources])
             del self.history[:-22]
         out = []
+        if s.stress is not None and s.stress >= 85 and s.stress >= m.get("stress", 0):
+            out.append(f"能量塔压力{s.stress:g}%")
+        if s.stress is not None:
+            m["stress"] = s.stress
         for k, key in (("煤", "coal"), ("餐", "food")):
             n = s.resources[k]
             level = self.opts[key]
@@ -363,6 +388,7 @@ class Decisions:
             packet["空闲工技童机"] = s.free
         if full:
             packet["研究"] = s.research
+            packet["能量塔压力%"] = s.stress
             packet["法典剩余时"] = (
                 round(s.cooldown, 1) if s.cooldown is not None else None
             )

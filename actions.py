@@ -5,7 +5,7 @@ from math import hypot
 
 from control import click, key
 from memory import GameError
-from panel import OPEN, require_one
+from panel import OPEN, clean, require_one
 from placement import pan
 from signals import Signals
 
@@ -112,7 +112,11 @@ class Navigator:
                 raise GameError("控件已失效")
             if not event and not any(
                 s in node.path()
-                for s in ("EXT_TECHNOLOGY_PANEL", "EXT_SOCIOTECH_PANEL")
+                for s in (
+                    "EXT_TECHNOLOGY_PANEL",
+                    "EXT_SOCIOTECH_PANEL",
+                    "EXT_ECONOMY_PANEL",
+                )
             ):
                 self.guard()
 
@@ -425,6 +429,48 @@ class Navigator:
             )
         return placed[0]
 
+    def district(self, kind, count, x, z, clear=False):
+        """Delegate placement only in a 36-unit circle. Never replace an existing lot."""
+        from layout import Layout, distance
+        from placement import preview
+
+        rows = list(self.c.buildings())
+        plan = Layout(rows)
+        pan(self.c, x, z, self.guard)
+        self.prepare_build(kind)
+        matrix = self.c.camera()
+        occupied = [(xx, zz) for _, _, xx, zz, *_ in rows]
+        used = []
+        try:
+            for lot in plan.rank(kind, anchor=(x, z)):
+                if len(used) >= count or not self.c.ghost():
+                    break
+                chosen = lot.x, lot.z
+                if distance((x, z), chosen) > 40 or any(
+                    distance(chosen, a) < 7 for a in occupied
+                ):
+                    continue
+                pos = self.c.project(matrix, *chosen)
+                self.guard()
+                if not pos or not preview(self.c, pos, self.c.ghost(), clear):
+                    continue
+                ghost = self.g.value(self.c.ghost() + 24)
+                snap = tuple(self.g.value(ghost + j, "f") for j in (256, 264))
+                if distance((x, z), snap) > 36 or any(
+                    distance(snap, a) < 7 for a in occupied
+                ):
+                    continue
+                result = self.b.place(*chosen, clear=clear)
+                if not result.get("新增"):
+                    break
+                used.extend(result["新增"])
+                occupied.append(snap)
+        finally:
+            if self.c.ghost():
+                self.close()
+        if len(used) != count:
+            raise GameError(f"指定区内已安排{len(used)}/{count}座，请检查余料或扩路")
+
     def upgrade(self, kind, amount):
         """Use one menu visit to upgrade existing dwellings, cold periphery first."""
         from layout import Layout, distance
@@ -711,6 +757,91 @@ class Navigator:
         self.hit(control)
         self.close()
 
+    def hub(self, name, mode):
+        q = self.select(name)
+        try:
+            if mode in ("1", "2"):
+                node = q.find(mode, "HEAT_LEVEL_BUTTON")
+            else:
+                node = q.find(
+                    {"day": "08:00–18:00", "long": "06:00–20:00", "always": "24h"}[
+                        mode
+                    ],
+                    "BUTTON_RIGOR",
+                )
+            if not node.flags & 64:
+                if not node.flags & 8:
+                    raise GameError("枢纽设定不可用，请检查供煤和科技")
+                self.hit(node)
+        finally:
+            self.close()
+
+    def needs(self):
+        q = self.city()
+        result = []
+        for n in q.buttons:
+            if n.name != "DANGER_BUTTON":
+                continue
+            click(self.g, n.center(), True, settle=0.38, guard=self.guard)
+            values = self.b.frame().values("SIMPLE_TOOLTIP")
+            if values:
+                result.extend(values)
+        return {"市民": list(dict.fromkeys(result))}
+
+    def overdrive(self, on):
+        stress = self.c.stress()
+        if on and (stress is None or stress >= 85):
+            raise GameError("能量塔压力过高或不可用")
+        q = self.select("Generator_000")
+        try:
+            n = q.named("ABILITY", "OVERDRIVE_ABILITIES")
+            click(self.g, n.center(), True)
+            title = self.b.frame().values("TOOLTIP", "TITLE_TEXT")
+            if len(title) != 1 or title[0] not in (
+                "能量塔过载运作开启",
+                "能量塔过载运作关闭",
+            ):
+                raise GameError("无法识别过载状态")
+            if title[0].endswith("开启") != on:
+                if not n.flags & 8:
+                    raise GameError("不能切换过载")
+                self.hit(n)
+        finally:
+            self.close()
+
+    def economy(self):
+        q = self.open("economy")
+        result = {}
+        try:
+            for i, tab in enumerate(("煤", "木", "钢", "食物", "住宿", "医疗")):
+                buttons = sorted(
+                    [n for n in q.buttons if n.name == "SWITCH_SUBPANEL_BUTTON"],
+                    key=lambda n: n.center()[1],
+                )
+                if i >= len(buttons):
+                    break
+                if not buttons[i].flags & 64:
+                    self.hit(buttons[i])
+                    time.sleep(0.25)
+                    q = self.b.frame()
+                main = [
+                    n
+                    for n in q.texts
+                    if "EXT_ECONOMY_PANEL" in n.path()
+                    and n.name
+                    in (
+                        "INCOME_TEXT",
+                        "UPKEEP_TEXT",
+                        "COUNT_PER_DAY_TEXT",
+                        "DURATION_TEXT",
+                    )
+                ]
+                if main:
+                    result[tab] = [clean(n.text) for n in main]
+        finally:
+            self.close(q)
+        return result
+
     def heater(self, name, on=True):
         q = self.select(name)
         button = q.named("ABILITY", "BOILER_ABILITIES")
@@ -759,8 +890,30 @@ class Navigator:
         self.hit(n)
         self.wait(lambda f: f.mode == "event" or "REVEAL_BUTTON" not in f.names, 0.5)
 
-    def deploy(self, identity, target):
-        q, button = self.team_site(identity)
+    def outpost(self, target, recall):
+        q = self.open("world")
+        q = self.locate(q, target)
+        self.hit(q.find(target))
+        q = self.wait(
+            lambda f: target in f.values("EXT_WORLD_MAP_SELECTION_PANEL", "TEXT_NAME"),
+            0.56,
+        )
+        control = q.named(
+            "LEAVE_OUTPOST_BUTTON" if recall else "BUILD_OUTPOST_BUTTON",
+            "EXT_WORLD_MAP_SELECTION_PANEL",
+        )
+        if not control.flags & 8:
+            raise GameError("前哨队未就绪")
+        old = set(self.c.teams())
+        self.hit(control)
+        if recall:
+            after = wait_for(self.c.teams, lambda teams: len(set(teams) - old) == 1)
+            self.deploy((set(after) - old).pop(), "我们的城市")
+        else:
+            self.wait(lambda f: "LEAVE_OUTPOST_BUTTON" in f.names)
+            self.close()
+
+    def locate(self, q, target, button=None):
         from control import drag
 
         for _ in range(5):
@@ -788,10 +941,15 @@ class Navigator:
                 ),
             )
             q = self.b.frame()
-            if not q.world or not button(q).flags & 64:
+            if not q.world or button and not button(q).flags & 64:
                 raise GameError("地图已切换")
         else:
             raise GameError("地点仍在视野外")
+        return q
+
+    def deploy(self, identity, target):
+        q, button = self.team_site(identity)
+        q = self.locate(q, target, button)
         dest = q.find(target)
         if not any(s in dest.path() for s in ("/SITE_SELECTOR/", "/CITY_SELECTOR/")):
             raise GameError("目的地无效")

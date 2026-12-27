@@ -122,8 +122,11 @@ class Layout:
     def rank(self, kind, radii=RINGS, anchor=None):
         targets = self.targets(kind)
         result = []
+        if anchor is not None:
+            radii = range(19, 112, 5)
         for r in radii:
-            step = 360 / max(10, round(2 * 3.14159 * r / 11.85))
+            spacing = 6 if anchor is not None else 11.85
+            step = 360 / max(10, round(2 * 3.14159 * r / spacing))
             for i in range(round(360 / step)):
                 angle = radians(92 + i * step)
                 x = round(self.center[0] + r * cos(angle))

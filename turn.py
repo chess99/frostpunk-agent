@@ -34,7 +34,7 @@ def event(q, bridge=None):
         from control import click
 
         for token, node, label in q.choices():
-            if node.name != "CHOICE" or not node.flags & 8:
+            if node.name != "CHOICE":
                 continue
             try:
                 click(bridge.game, node.center(), True, settle=0.19)
@@ -53,7 +53,13 @@ def event(q, bridge=None):
                     effects[token] = " · " + effect
             except GameError:
                 break
+    unavailable = [
+        label + effects.get(token, "")
+        for token, node, label in q.choices()
+        if node.name == "CHOICE" and not node.flags & 8
+    ]
     return {
+        **({"不可用": unavailable} if unavailable else {}),
         "事件": [
             n.text
             for n in q.texts
@@ -133,6 +139,10 @@ class Turn:
 
     def options(self, kind):
         nav = self.nav
+        if kind == "economy":
+            return nav.economy()
+        if kind == "needs":
+            return nav.needs()
         if kind == "teams":
             result = {}
             for host in ("beacon", "outpost"):
@@ -267,6 +277,8 @@ class Turn:
                     break
                 if queued[0] in ("staff", "shift") and queued[1] == "new":
                     queued[1] = added
+        elif op == "outpost":
+            nav.outpost(args[1], args[0] == "recall")
         elif op == "depot":
             panel = nav.select(args[0])
             nav.hit(panel.find(args[1], "ITEM"))
@@ -279,10 +291,16 @@ class Turn:
             nav.cook(*args)
         elif op == "produce":
             nav.produce(args[0], args[1], int(args[2]))
+        elif op == "district":
+            nav.district(args[0], *map(int, args[1:4]), clear=args[-1] == "清障")
         elif op == "upgrade":
             nav.upgrade(args[0], int(args[1]))
         elif op == "heat":
             nav.heat(int(name))
+        elif op == "hub":
+            nav.hub(*args)
+        elif op == "overdrive":
+            nav.overdrive(name == "on")
         elif op == "heater":
             nav.heater(" ".join(args[:-1]), args[-1] == "on")
         elif op == "shift":

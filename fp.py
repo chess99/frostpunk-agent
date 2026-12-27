@@ -43,6 +43,14 @@ class Session:
     def dispatch(self, cmd):
         if cmd == "help":
             return HELP
+        if cmd == "ending":
+            from ending import collect
+
+            game = Game()
+            try:
+                return collect(game) or {"阶段": "未检测到结算字幕"}
+            finally:
+                game.close()
         if not self.bridge:
             self.game = Game()
             self.bridge = Bridge(self.game)
@@ -56,6 +64,7 @@ class Session:
             "teams",
             "research",
             "techs",
+            "heating",
             "buildings",
             "deposits",
             "laws",
@@ -63,7 +72,21 @@ class Session:
         ):
             return self.bridge.execute(cmd)
         with exclusive(self.game.pid):
-            return self.bridge.execute(cmd)
+            try:
+                return self.bridge.execute(cmd)
+            except GameError:
+                if (
+                    not self.game.system(4)
+                    and cmd.strip()
+                    and cmd.split()[0] in ("run", "turn", "play", "choose", "act")
+                ):
+                    from ending import collect
+
+                    summary = collect(self.game)
+                    if summary:
+                        self.close()
+                        return summary
+                raise
 
     def cli(self, cmd):
         if cmd not in ("brief", "delta"):

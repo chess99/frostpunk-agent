@@ -1,5 +1,7 @@
 # Frostpunk 实机操作
 
+开始新战役前按需查看 [首局复盘](NEW_HOME.md) 和 [指令说明](README.md)。本局实体编号会变化，不照搬上一局 ID。重要的热区决策用 `heating` 读取真实覆盖，配合 `act options economy` 核对耗煤。仓容不足可能阻止前哨卸货。
+
 默认使用项目 CLI，按需运行，无需设置全局 MCP。只在用户要求操作游戏时执行控制指令。
 
 - 首次用 `python fp.py turn` 看局势。正常循环用 `python fp.py turn 'research 工棚;build 猎人小屋;staff new 工人 15'` 提交计划并等待下个决策点。新计划替换旧排程，`python fp.py turn go` 继续原计划。用 `act` 插入一次性操作，不主动推进。

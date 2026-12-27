@@ -28,6 +28,7 @@ class Snapshot:
     temp: str
     pop: int
     free: tuple
+    stress: float | None = None
 
     @property
     def project(self):
@@ -266,6 +267,7 @@ class Signals:
             temp,
             pop,
             free,
+            self.city.stress(),
         )
 
     def wait(self, seconds, callback, running=False, fast=False):
