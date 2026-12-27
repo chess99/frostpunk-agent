@@ -2,6 +2,7 @@
 
 import json
 import sys
+import time
 from pathlib import Path
 
 from bridge import HELP, Bridge, changes
@@ -24,12 +25,41 @@ class Session:
         self.bridge = None
 
     def call(self, cmd):
+        from metrics import record
+
+        if cmd != "turn" and not cmd.startswith(("act ", "turn ")):
+            return self.dispatch(cmd)
+        start = time.monotonic()
+        try:
+            result = self.dispatch(cmd)
+        except (OSError, GameError, ValueError, ArithmeticError) as exc:
+            record(cmd, start, encode({"error": str(exc)}))
+            raise
+        record(cmd, start, encode(result))
+        return result
+
+    def dispatch(self, cmd):
         if cmd == "help":
             return HELP
         if not self.bridge:
             self.game = Game()
             self.bridge = Bridge(self.game)
-        return self.bridge.execute(cmd)
+        from turn import exclusive
+
+        if cmd.split()[:1] and cmd.split()[0] in (
+            "brief",
+            "events",
+            "delta",
+            "panel",
+            "teams",
+            "research",
+            "buildings",
+            "laws",
+            "watch",
+        ):
+            return self.bridge.execute(cmd)
+        with exclusive(self.game.pid):
+            return self.bridge.execute(cmd)
 
     def cli(self, cmd):
         if cmd not in ("brief", "delta"):
@@ -90,7 +120,9 @@ class Session:
                         "description": HELP,
                         "inputSchema": {
                             "type": "object",
-                            "properties": {"cmd": {"type": "string", "maxLength": 220}},
+                            "properties": {
+                                "cmd": {"type": "string", "maxLength": 16384}
+                            },
                             "required": ["cmd"],
                             "additionalProperties": False,
                         },
@@ -143,6 +175,8 @@ def main():
         cmd = " ".join(sys.argv[1:]) or "brief"
         if cmd == "mcp":
             session.serve()
+        elif cmd in ("act -", "turn -"):
+            print(encode(session.call(cmd[:-1] + sys.stdin.read(16385))))
         elif cmd == "help":
             print(HELP)
         else:

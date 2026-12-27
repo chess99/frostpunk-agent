@@ -23,6 +23,7 @@ class City:
         self.num = game.num
         self.system = game.system
         self.time = self.system(4)
+        self.materials = {}
         if not self.time or not self.system(63):
             raise GameError("请先进入城市，主菜单和读档期间不可用")
 
@@ -34,11 +35,20 @@ class City:
 
     def resources(self):
         items = {}
-        for a in self.g.array(self.system(63) + 0x2240, 112, 64):
-            name = self.g.name(self.num(a))
+        ptr, count = unpack("<QI", self.g.require(self.system(63) + 0x2240, 12))
+        if not 1 <= count <= 64:
+            raise GameError("资源表暂不可用")
+        rows = self.g.require(ptr, 112 * count)
+        for i in range(0, len(rows), 112):
+            obj, amount = unpack("<Qi", rows[i : i + 12])
+            if obj not in self.materials:
+                name = self.g.name(obj)
+                if name:
+                    self.materials[obj] = name
+            name = self.materials.get(obj)
             if name in MATERIALS:
-                items[MATERIALS[name]] = self.num(a + 8, "i")
-        if len(items) < 6:
+                items[MATERIALS[name]] = amount
+        if not {"煤", "木", "钢", "芯", "生食", "餐"} <= items.keys():
             raise GameError("资源表暂不可用")
         return items
 
@@ -58,20 +68,26 @@ class City:
 
     def research(self):
         sys = self.system(65)
-        active = self.num(sys + 0x2260)
+        active, progress = unpack("<Q8xf", self.g.require(sys + 0x2260, 20))
         if active:
-            return (
-                self.g.name(active + 24)
-                + " "
-                + str(int(self.num(sys + 0x2270, "f") * 100))
-                + "%"
-            )
+            name = self.g.name(active + 24)
+            if not name or not 0 <= progress <= 1.01:
+                raise GameError("研究状态不可用")
+            return f"{name} {int(progress * 100)}%"
         return "空闲"
 
     def entities(self, index):
-        for a in self.g.array(self.system(index) + 0x2078, 16):
-            obj = self.num(a)
-            yield self.g.name(obj + 72), obj, self.num(a + 8)
+        for obj, component in self.components(index):
+            yield self.g.name(obj + 72), obj, component
+
+    def components(self, index):
+        from struct import iter_unpack
+
+        table, n = unpack("<QI", self.g.require(self.system(index) + 0x2078, 12))
+        if n > 8192:
+            raise GameError("实体表异常")
+        if n:
+            yield from iter_unpack("<QQ", self.g.require(table, n * 16))
 
     def teams(self):
         return [name for name, _, _ in self.entities(104)]
@@ -103,12 +119,20 @@ class City:
         return unpack("<16f", data)
 
     @staticmethod
-    def project(matrix, x, z, y=0):
+    def screen(matrix, x, z, y=0):
         v = (x, y, z, 1)
         a, b, w = [sum(v[k] * matrix[k * 4 + j] for k in range(4)) for j in (0, 1, 3)]
         if w <= 0 or not all(map(isfinite, (a, b, w))):
             return None
         px, py = round(640 * (1 + a / w)), round(360 * (1 - b / w))
+        return px, py
+
+    @staticmethod
+    def project(matrix, x, z, y=0):
+        screen = City.screen(matrix, x, z, y)
+        if screen is None:
+            return None
+        px, py = screen
         if 45 < px < 1220 and 88 < py < 610 and not (px < 285 and py > 380):
             return px, py
         return None
@@ -135,7 +159,7 @@ class City:
         matrix = self.camera()
         return [
             f"{n} {x:.0f},{z:.0f}"
-            + (f" 人{count}" if count is not None else "")
+            + (f" 在岗{count}" if count is not None else "")
             + (" 施工" if work else "")
             + ("" if self.project(matrix, x, z, y) else " 屏外或遮挡")
             for n, _, x, z, y, count, work in buildings
@@ -143,7 +167,7 @@ class City:
             or query == "*"
             or query == "施工"
             and work
-            or query == "空岗"
+            or query in ("空岗", "未在岗")
             and count == 0
         ]
 

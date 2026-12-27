@@ -1,7 +1,7 @@
 """Reduce engine widgets to actionable, context-bound choices."""
 
 import re
-from zlib import crc32
+from hashlib import blake2s
 
 from memory import GameError
 from ui import tree
@@ -67,8 +67,9 @@ def require_one(items):
     return items[0]
 
 
-def button_id(n, label):
-    return f"@{crc32(f'{n.ptr}/{n.path()}/{label}'.encode()) & 0xFFFFFF:06x}"
+def button_id(n, label, context=""):
+    key = f"{n.ptr}/{n.path()}/{label}/{context}".encode()
+    return "@" + blake2s(key, digest_size=5).hexdigest()
 
 
 class Panel:
@@ -109,6 +110,18 @@ class Panel:
         }
         if self.event_panels:
             self.mode = "event"
+        self.context = ""
+        if self.mode in ("event", "dialog"):
+            self.context = repr(
+                (
+                    city.time,
+                    [
+                        (self.paths[n.ptr], n.text)
+                        for n in self.texts
+                        if self.relevant(n) and n.name != "CHOICE_DESCRIPTION"
+                    ],
+                )
+            )
         self.labels = {}
         for n in self.texts:
             for a in n.lineage():
@@ -229,7 +242,7 @@ class Panel:
                 label = (
                     label or f"格{round((n.x - 1300) / 40)},{round((n.y - 1200) / 50)}"
                 )
-            result.append((button_id(n, label), n, label))
+            result.append((button_id(n, label, self.context), n, label))
         return result
 
     def law_names(self):

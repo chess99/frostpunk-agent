@@ -40,7 +40,18 @@ class Node:
 
 
 def wide(game, addr):
-    data = game.read(addr, 1024)
+    # A short string may end just before an unmapped page. Do not request
+    # the following page unless we still need it.
+    if not addr:
+        return ""
+    take = min(1024, 4096 - (addr & 4095))
+    data = game.read(addr, take)
+    if (
+        take < 1024
+        and len(data) == take
+        and "\0" not in data.decode("utf-16-le", "replace")
+    ):
+        data += game.read(addr + take, 1024 - take)
     return data.decode("utf-16-le", "replace").split("\0")[0]
 
 
@@ -56,8 +67,12 @@ def tree(game):
         root = game.num(root + 0x230)
     else:
         return
+    yield from walk(game, game.num(root + 0x220))
+
+
+def walk(game, root, subtree=False):
     seen = set()
-    stack = [(game.num(root + 0x220), None)]
+    stack = [(root, None)]
     while stack and len(seen) < 30000:
         addr, parent = stack.pop()
         if not addr or addr in seen:
@@ -70,7 +85,8 @@ def tree(game):
         def field(pos, fmt="Q", data=data):
             return struct.unpack_from("<" + fmt, data, pos)[0]
 
-        stack.append((field(0x240), parent))
+        if parent or not subtree:
+            stack.append((field(0x240), parent))
         flags = field(0x270, "I")
         if not flags & 1:
             continue

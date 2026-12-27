@@ -1,14 +1,14 @@
 """A single command language shared by CLI and MCP."""
 
 import time
-from math import cos, radians, sin
 
 from city import City
-from control import click, focus, foreground, key
+from control import click, focus, key
 from memory import GameError
 from panel import OPEN, Panel, require_one
 
-HELP = """brief | delta | panel | events | buildings [类型/施工/空岗/*] | laws | research | teams
+HELP = """turn 查看决策 | turn go 恢复 | turn 'research 工棚;build 帐篷 2' 下达并推进 | act '...' 只执行
+brief | delta | panel | events | buildings [类型/施工/空岗/*] | laws | research | teams
 open build/tech/law/economy/world/beacon/outpost | back | pick 名称或@编号 | hover 名称或@编号
 select 建筑ID | staff 工人/工程师/儿童/机器人 +1/-1/max/zero | tab 1..4
 tech 科技名 | research-start | law 格x,y | sign | build 建筑名 | sites [半径] | place x z
@@ -64,57 +64,99 @@ class Bridge:
             raise GameError("未确认暂停")
         return {"暂停": True}
 
-    def watch(self, seconds, speed):
+    def start(self, speed, signals):
         p = self.frame()
-        start = p.brief()
-        reason = "计时结束"
-        if speed:
-            if p.mode != "city" or not self.city.paused():
-                raise GameError("run 要求已暂停的城市主界面")
-            foreground(self.game)
+        if p.mode != "city" or not self.city.paused():
+            raise GameError("推进要求已暂停的城市主界面")
+        signals.bind_text(p)
+
+        def ready():
+            if signals.guard() or not self.city.paused():
+                raise GameError("时间或弹窗变化")
+
+        button = p.named(("BUTTON_NORMAL", "BUTTON_FAST", "BUTTON_VERYFAST")[speed - 1])
+        click(self.game, button.center(), settle=0.04, guard=ready)
+
+    def stop(self, signals):
         try:
-            if speed:
-                click(
-                    self.game,
-                    p.named(
-                        ("BUTTON_NORMAL", "BUTTON_FAST", "BUTTON_VERYFAST")[speed - 1]
-                    ).center(),
-                )
-            until = time.monotonic() + seconds
-            while True:
-                p = self.frame()
-                if p.mode in ("dialog", "event"):
-                    reason = "事件"
-                    break
-                if (
-                    p.alerts() != start["通知"]
-                    or self.city.research().rsplit(" ", 1)[0]
-                    != start["研究"].rsplit(" ", 1)[0]
-                ):
-                    reason = "通知或研究变化"
-                    break
-                if speed and self.city.paused():
-                    reason = "游戏已暂停"
-                    break
-                if time.monotonic() >= until:
-                    break
-                if speed:
-                    foreground(self.game)
-                time.sleep(0.18)
+            return self._pause_after_run(signals)
+        except (GameError, OSError) as exc:
+            raise GameError(
+                f"已停止自动输入，未确认暂停，游戏可能仍在走时。{exc}"
+            ) from exc
+
+    def _pause_after_run(self, signals):
+        signals.check()
+        if self.city.paused():
+            return True
+        if signals.guard():
+            # A notification can briefly look modal while simulation time advances.
+            # Do not toggle a truly frozen event, even when user-pause is false.
+            before = self.game.value(self.city.time + 176)
+            time.sleep(0.09)
+            signals.check()
+            if self.city.paused():
+                return True
+            if self.game.value(self.city.time + 176) == before:
+                return False
+        key(self.game, 32, settle=0.07)
+        end = time.monotonic() + 0.5
+        while not self.city.paused():
+            if signals.guard():
+                return False
+            if time.monotonic() > end:
+                raise GameError("未确认暂停，请检查游戏")
+            time.sleep(0.03)
+        return True
+
+    def watch(self, seconds, speed):
+        from signals import Signals, stamp
+
+        m = Signals(self.city)
+        initial = m.sample()
+
+        def edge(s):
+            if s.modal:
+                return "事件"
+            if set(s.alerts) - set(initial.alerts):
+                return "新通知"
+            if s.project != initial.project:
+                return "研究变化"
+            if s.routes != initial.routes:
+                return "队伍变化"
+            if s.cooldown == 0 and initial.cooldown:
+                return "法典可用"
+            for name in ("煤", "餐"):
+                if s.resources[name] == 0 and initial.resources[name] > 0:
+                    return name + "耗尽"
+
+        def view(s):
+            return {
+                "时间": stamp(s.hour),
+                "资源": s.resources,
+                "研究": s.research,
+                "队伍": list(s.routes),
+                "通知": list(s.alerts),
+            }
+
+        if speed and (not initial.paused or initial.modal):
+            raise GameError("推进要求已暂停的城市主界面")
+        if speed:
+            self.start(speed, m)
+        try:
+            snap, reason = m.wait(seconds, edge, bool(speed), speed == 3)
         finally:
-            if speed and not self.city.paused():
-                # Even if the last tree sample failed, the simulation clock is
-                # independent. Never send the fallback hotkey outside the game.
-                try:
-                    self.pause()
-                except GameError:
-                    if self.game.system(4) == self.city.time and not self.city.paused():
-                        key(self.game, 32)
-                    if not self.city.paused():
-                        raise GameError("未确认暂停，请立即检查游戏时间") from None
-        now = self.frame().brief()
-        self.last = now
-        return {"原因": reason, "变化": changes(start, now), "暂停": now["暂停"]}
+            if speed:
+                self.stop(m)
+        snap = m.sample()
+        result = {
+            "原因": reason,
+            "变化": changes(view(initial), view(snap)),
+            "暂停": snap.paused,
+        }
+        if snap.modal:
+            result["待处理"] = self.frame().describe()
+        return result
 
     def select(self, target):
         c = self.city
@@ -156,15 +198,24 @@ class Bridge:
                 and any(a.ptr == row.ptr for a in n.lineage())
             ]
         )
-        before = c.staff_count(obj)
+
+        def assigned(panel):
+            text = require_one(
+                [
+                    n.text
+                    for n in panel.texts
+                    if n.name == "TEXT_CITIZENS_COUNT"
+                    and n.text.isdecimal()
+                    and any(a.ptr == row.ptr for a in n.lineage())
+                ]
+            )
+            return int(text)
+
+        before = assigned(p)
         after = self.press(target)
         if c.selected() != obj:
             raise GameError("建筑选择已变化，请检查分配")
-        count = c.staff_count(obj)
-        deadline = time.monotonic() + 1.2
-        while count == before and time.monotonic() < deadline:
-            time.sleep(0.12)
-            count = c.staff_count(obj)
+        count = assigned(after)
         return {
             "面板": after.values("EXT_EMPLOYMENT_MANAGEMENT", "TEXT_CITIZENS_COUNT"),
             "建筑": self.game.name(obj + 72),
@@ -174,44 +225,38 @@ class Bridge:
         }
 
     def sites(self, radius):
-        c = self.city
-        ghost = c.ghost()
-        _, _, x, z, *_ = require_one(
-            [b for b in c.buildings() if b[0].startswith("Generator_")]
-        )
-        candidates = []
-        for angle in range(0, 360, 20):
-            xx, zz = (
-                round(x + radius * cos(radians(angle))),
-                round(z + radius * sin(radians(angle))),
-            )
-            pos = c.project(c.camera(), xx, zz)
-            if not pos:
-                continue
-            if c.ghost() != ghost:
-                raise GameError("预览已变化")
-            click(self.game, pos, True)
-            if c.placement() == 0:
-                candidates.append([xx, zz])
-            if len(candidates) >= 4:
-                break
-        return {"可建": candidates}
+        from placement import search
+
+        return {"可建": search(self.city, [radius], 4)}
 
     def place(self, x, z):
         c = self.city
         pos = c.project(c.camera(), x, z)
         if not pos:
             raise GameError("位置不可见")
-        click(self.game, pos, True)
-        if c.placement() != 0:
+        from placement import preview
+
+        ghost = c.ghost()
+        if not preview(c, pos, ghost):
             return {
                 "已下单": False,
                 "原因": self.frame().values("SIMPLE_TOOLTIP") or ["位置有警告或无效"],
             }
         before = {n for n, _, _ in c.entities(139)}
-        if c.placement() != 0:
-            raise GameError("预览已变化")
-        click(self.game, pos)
+        from signals import Signals
+
+        monitor = Signals(c)
+
+        def validate():
+            if (
+                not c.paused()
+                or monitor.guard()
+                or ghost != c.ghost()
+                or c.placement() != 0
+            ):
+                raise GameError("预览已变化")
+
+        click(self.game, pos, guard=validate, settle=0.08)
         deadline = time.monotonic() + 2.0
         while True:
             added = sorted({n for n, _, _ in c.entities(139)} - before)
@@ -226,6 +271,14 @@ class Bridge:
 
     def execute(self, cmd):
         args = cmd.split()
+        if args and args[0] in ("turn", "act"):
+            from turn import Turn
+
+            if len(cmd) > 16384:
+                raise GameError("计划过长")
+            return Turn(self).run(
+                cmd.strip()[len(args[0]) :].strip(), args[0] == "turn"
+            )
         if not args or len(cmd) > 220:
             raise GameError("无效指令")
         op, *args = args
@@ -380,12 +433,30 @@ class Bridge:
                 "BUTTON_DISBAND",
             ):
                 raise GameError("请使用 sign/research-start/recruit/disband")
+            if op == "choose":
+                if n.name == "CHOICE" and not n.flags & 8:
+                    raise GameError("选项暂不可用")
+                from signals import Signals
+
+                monitor = Signals(c)
+
+                def same_event():
+                    monitor.check()
+                    if self.frame().find(target).ptr != n.ptr:
+                        raise GameError("事件已改变")
+
+                click(self.game, n.center(), guard=same_event, settle=0.035)
+                until = time.monotonic() + 1.8
+                while monitor.guard() and time.monotonic() < until:
+                    time.sleep(0.04)
+                if not monitor.guard():
+                    self.stop(monitor)
+                time.sleep(0.28)
+                after = self.frame()
+                return after.brief() if after.mode == "city" else after.describe()
             q = self.press(n, op == "hover", delay=0.9)
             if op == "hover":
                 return unique_tooltips(q)
-            if op == "choose" and q.mode == "city":
-                self.pause()
-                return self.frame().brief()
             return q.describe()
         raise GameError(f"{p.mode} 界面不支持此命令，请查看 help 或 panel")
 

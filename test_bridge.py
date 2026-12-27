@@ -98,12 +98,14 @@ class TestGame(unittest.TestCase):
         with (
             patch.object(b.city, "camera", return_value=()),
             patch.object(b.city, "project", return_value=(500, 250)),
-            patch.object(b.city, "placement", return_value=1),
+            patch.object(b.city, "ghost", return_value=123),
+            patch("placement.preview", return_value=False) as preview,
             patch.object(b, "frame", return_value=Mock()),
             patch("bridge.click") as click,
         ):
             self.assertFalse(b.place(2, 3)["已下单"])
-            click.assert_called_once_with(b.game, (500, 250), True)
+            preview.assert_called_once_with(b.city, (500, 250), 123)
+            click.assert_not_called()
 
     def test_modal_does_not_toggle_time(self):
         b = Bridge(Mock())

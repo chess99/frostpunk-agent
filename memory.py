@@ -56,6 +56,18 @@ class Game:
             return buf.raw
         return b""
 
+    def require(self, addr, n):
+        for _ in range(2):
+            data = self.read(addr, n)
+            if len(data) == n:
+                return data
+        raise GameError("游戏数据暂不可读")
+
+    def value(self, addr, fmt="Q"):
+        return struct.unpack("<" + fmt, self.require(addr, struct.calcsize("<" + fmt)))[
+            0
+        ]
+
     def num(self, addr, fmt="Q"):
         data = self.read(addr, struct.calcsize("<" + fmt))
         return struct.unpack("<" + fmt, data)[0] if data else 0

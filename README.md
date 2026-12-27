@@ -1,61 +1,93 @@
 # Frostpunk Agent
 
-Windows 上的《冰汽时代》一代本地控制器。使用 64 位 Python 3.12+ 标准库，实测 Python 3.13、Steam build 20303936、简体中文《新家》、1920×1080 窗口。校验游戏程序 SHA-256，其他版本拒绝连接。
+Windows 单机《冰汽时代》一代的本地控制器。64 位 Python 3.12+，主程序只用标准库。实测 Python 3.13、Steam build 20303936、简体中文《新家》、1920×1080 窗口。程序校验游戏 EXE 的 SHA-256，其他版本拒绝连接。
 
-## 开始
+## 决策循环
 
-启动游戏并进入一座城市。在项目目录里运行以下命令。可让有本机进程访问权限的 agent 直接调用。
+进入城市并暂停。在项目目录执行 `python fp.py turn`，读取时钟、库存、人员、研究、法典、探险、风险和任务。只读查询可以在后台执行。发送指令时游戏要在前台且窗口不被遮挡，客户区比例 16:9。手动运行 CLI 时可用 `python fp.py focus` 请求激活窗口。Windows 可能拒绝切换前台。进程访问错误 5 通常需要切换至游戏所在用户的桌面运行，Codex 沙箱可能需要额外授权。
+
+| 命令 | 行为 |
+|---|---|
+| `python fp.py turn` | 查看首次决策摘要与待办，不推进，不消费事件。 |
+| `python fp.py act 'inspect research 工棚'` | 按需查看科技详情。打开菜单会操作前台游戏。 |
+| `python fp.py act 'staff HuntersHut*7629 工人 12'` | 执行一次性命令，成功返回 `{}`。不主动走时，不更换已存计划。 |
+| `python fp.py turn 'research 工棚;build 猎人小屋;staff new 工人 15'` | 替换计划。消费已授权任务，遇到需决策的新风险先返回。 |
+| `python fp.py turn go` | 接受已报告的现状，继续同一计划，等待下个决策点。首次无计划时使用默认策略。 |
+| `python fp.py turn 'choose @实际编号'` | 对当前事件选择一次并接续原计划。只采用最新一轮返回的编号。 |
+
+一个命令占用一个进程，进程内部按信号分频采样。等待期间无 LLM 调用，也没有全局常驻服务。若宿主先返回执行会话号，继续等待同一会话。CLI 无法唤醒已结束的 Agent 会话。
+
+**新计划首次发现紧急情况会先交还决策权。** 例如已经没有口粮时，若计划仍适用，下一次 `turn go` 可以继续。读档、换场景、外部推进过久或执行中断时，旧排程会拒绝恢复。此时查看城市状态，重新提交剩余意图。修改计划用新的 `turn '...'`，不要盲目重发已执行的批次。
+
+## 计划格式
+
+短计划按分号拆分，PowerShell 用单引号保护整条指令。也可以从标准输入提交 JSON，例如在 PowerShell 7 运行以下命令。建筑、队伍编号须换成本局实际名称，科技和建筑须已解锁。
 
 ```powershell
-python fp.py brief
-python fp.py events
-python fp.py help
+@'
+{
+  "orders": ["build 猎人小屋", "staff new 工人 15"],
+  "research": ["工棚", "房舍"],
+  "route": ["Scouts*12670 我们的城市"],
+  "maintain": ["MedicalPost*9422 工程师 5"],
+  "reserve": {"工程师": 3},
+  "build_min": {"木": 50},
+  "coal_hours": 8,
+  "food": 40,
+  "deaths": 3,
+  "hours": 6,
+  "seconds": 180,
+  "speed": 2,
+  "cross_day": false
+}
+'@ | python fp.py turn -
 ```
 
-只读查询支持后台。控制指令使用前台鼠标和按键，需要游戏窗口可见、无遮挡且客户区为 16:9。可用 `focus` 请求激活窗口。Windows 可能拒绝切换前台。遇到进程访问错误 5，需在与游戏相同的 Windows 用户桌面环境中运行。Codex 沙箱可能需要单独授权。
+- `orders` 顺序优先。可追加字符串数组 `research`、`build`、`law`、`staff`、`route`。最多 64 项。研究、法令、施工中的岗位和行进中的队伍等待条件成立，其他就绪项可先执行。`staff new` 绑定前一项建造的最后一栋。每次调配以面板编制为准，猎人白天休息时在岗数可能为零。
+- `maintain` 按列表优先级补员，首次、人口下降或距上次 6 游戏小时后触发，不主动削减超编。`reserve` 为各类人手留出余量。`build_min` 是开工前的库存门槛，支持木、钢、芯，未扣除本次造价。实际条件以游戏为准。
+- `coal`、`food` 为煤和口粮的库存警戒线，默认 0。`coal_hours`、`food_hours` 为按最近 0.5 至 4 游戏小时的净消耗估计的剩余时长阈值，默认 0 关闭。大量入库、天气和班次变化会影响预测。风险升级触发，解除需越过回差。`deaths` 实际测量自上个参考点以来的**人口净减少**，默认 1，迁入迁出会影响判断。
+- `hours` 是本轮最多推进的游戏小时，默认 6，范围 0.01–72。`seconds` 为现实秒数上限，默认 180，范围 1–900。单个动作和结束暂停可能略超时。`speed` 为 1–3 档速度上限，默认 2，接近时限、队伍到达或法典可用时减速。
+- 默认在 23:51 附近停止，无法绝对保证不跨日。`cross_day:true` 允许越过午夜，游戏会自动轮换存档。先备份 Steam 的 `userdata/<账号>/323190/remote`。工具不接管存档菜单。
+- 风险、剧情、玩家暂停和时限优先于待办。已授权的研究、法典和路线可自动衔接。纯信息弹窗只在已知面板、单一关闭按钮和白名单标题同时匹配时自动处理。通知消失不唤醒。剧情选择或不明确的弹窗交给 Agent。游戏自己的模态暂停与手动暂停标志独立。
 
-工具只申请查询与读取进程权限。它从时间面板沿父控件找到界面树，读取可见文本、按钮、布置预览、模拟系统和相机矩阵。点击位置由控件变换或建筑世界坐标计算。无注入、无游戏文件修改、无截图上传、无外部模型调用。游戏自身仍可能自动存档。测试新策略前宜备份 Steam 的 `userdata/<账号>/323190/remote`。
+## 操作词表
 
-## 观察与决策
+下列意图可放在 `act` 或计划中。目录与详情查询独立执行。操作需要暂停且通常从城市主界面起步。
 
-每条指令前加 `python fp.py`。PowerShell 中以 @ 开头的编号应加引号。
-
-| 指令 | 用法 |
+| 意图 | 行为 |
 |---|---|
-| `brief`、`delta` | 首次读取摘要，随后按字段返回变化。CLI 基线在 .local/last.json，按进程和场景区分。MCP 在会话内保存基线。 |
-| `events`、`panel` | 读取任务、通知、待处理弹窗，以及当前面板的文本和选项。 |
-| `hover 名称`、`pick 名称` | 悬停或点击当前面板中唯一匹配的控件。重复名称用面板编号，如 `pick '@abcdef'`。✓ 表示控件选中状态。 |
-| `choose '@编号'` | 操作当前事件选项。弹窗可能由游戏冻结时间，此时手动暂停标志仍为 false。关闭后重新确认暂停。 |
-| `pause`、`back` | 暂停或退出一层菜单。多层面板需根据回读决定下一步。 |
-| `watch 5`、`run 3 1` | 前者只监听，后者从暂停的城市主界面推进约 3 秒，速度档位 1 至 3。出现新通知、研究变化或弹窗时提早返回。时长为现实秒数，单次最多 60 秒。 |
+| `build 帐篷 2` | 建造两座帐篷。对能量塔周边多个半径排序，依次测试，接受第一个无遮挡、无警告且预览已更新的位置。 |
+| `move -21 51`、`road -14 47 -43 47` | 将镜头移至世界坐标附近，或在两个可见端点间铺路。游戏决定吸附位置。铺路可能消耗木材。 |
+| `staff HuntersHut*7629 工人 12` | 设定目标编制，支持 0–25 或 max。工种按面板中文名称选择。先用 `python fp.py buildings HuntersHut` 查本局实体名。该列表的“在岗”人数受班次影响。 |
+| `research 工棚` | 按名称查找并启动科技。排程中同类意图按顺序等待研究空闲。 |
+| `law 决斗场` | 查找并签署指定法令，冷却期间排队。预设别名以《新家》调整法典为主。其他条目可用内部名和实际中文标题如 `law Shrine=神龛`，标题不匹配拒绝签署。目的、互斥项和屏外节点可能需要手动导航。 |
+| `send Scouts*12670 天文台`、`route Scouts*12670 我们的城市` | send 立即改道，route 等待队伍停止移动再派遣。可用本轮摘要队伍顺序（从 1 开始）代替实体名，提交时即绑定具体队伍。到达后如有探索选项仍需决策。 |
+| `recruit beacon`、`recruit outpost 地名` | 在灯塔或前哨队调度站组队，可附带首个目的地。多个调度站可能需切换所属建筑。 |
+| `disband beacon 1` | 解散所属建筑中可解散的第 1 支队，调度站改用 outpost。 |
+| `options research`、`options build`、`options law`、`options world`、`options teams` | 查看目录。法典返回已配置的中文别名，其他目录受视野、解锁状态、选中面板和滚动位置限制。可见并不等于可执行。 |
+| `inspect research 工棚`、`inspect law 决斗场` | 只查看当前游戏详情，不提交研究或签署法令。 |
 
-`run` 会尝试自动暂停。动画、输入延迟和焦点变化可能造成额外走时。切走窗口、遮挡或用户按住修饰键时工具停止输入，无法保证暂停成功。异常时先核对游戏。不同步运行多个控制器。
+### 诊断与兼容
 
-## 城市操作
+`python fp.py help` 列出底层命令。保留了 `brief`、`delta`、`events`、`panel`、`buildings`、`teams`、`laws`、`research`，以及 `open`、`pick`、`hover`、`back`、`pause` 等前台操作。旧 `delta` 仍走完整摘要，不能当作轻量采样器。用 `watch 3` 进行无输入监听，`run 3 1` 从暂停的城市主界面以 1 档推进约 3 秒。正常操作优先用 `turn`。
 
-| 目标 | 指令顺序示例 |
-|---|---|
-| 查询建筑 | `buildings` 汇总，`buildings HuntersHut` 按内部名查询，另有 `buildings 空岗` 和 `buildings 施工`。每行包含实体名、世界坐标和可读的人手数据。 |
-| 调配人员 | `select HuntersHut*7629` → `staff 工人 +1`。换用本局实体名和面板中的工种，可选 -1、zero、max。核对人数、可用人手和面板。 |
-| 建造 | `open build` → `pick People` → `build 决斗场` → `sites 32` → 用返回的一组坐标执行 `place 14 47` → `back` → `buildings 施工`。坐标随城而异。 |
-| 研究 | `research` 看现有科技，`open tech` → `tab 4` → `tech 工棚` → 阅读条件、费用和按钮文字 → `research-start`。 |
-| 法令 | `laws` 看已签法令，`open law` → `pick 调整` → `law 格-5,-2` → 确认中文详情 → `sign`。格坐标取自法典布局，内部名只作提示，互斥节点以实际详情为准。 |
-| 组队 | `open beacon` 或 `open outpost` → 核对所在建筑、资源、人手和队伍 → `recruit`。在家闲置队伍可于所属建筑用 `disband 1` 解散。多座调度站可用 `pick NEXT_ENTITY_BUTTON` 切换，核对名称。 |
-| 派遣 | `teams` 读移动队实体，`open world` 看地名，`team 1` 选界面队伍，`send 我们的城市` 选目的地，核对行程后 `pick CONFIRM`。再从灯塔或调度站查看位置和到达时间。已建成前哨的运输信息在调度站。 |
+游戏窗口失焦、被遮挡或用户按住修饰键时停止输入，**此时游戏可能继续走时**。不要并行控制、强杀执行中的进程或假定切窗会暂停。程序只申请查询和读取权限，读取游戏状态、相机矩阵、目标控件等，无进程写入、注入和截图。交互仍使用鼠标与按键，受帧率、动画和前台状态影响。
 
-建筑预选必须匹配实体，错选即停止。选址在所给半径上抽样 18 个方向，最多返回 4 个无警告位置。结果只覆盖视野内的部分位置，游戏最终会吸附到实际地块。确认新增实体或施工队列后才算下单成功。建筑竣工需继续走时。屏外目标需要先移动镜头。
+CLI 默认不加载 MCP。需要时执行 `python fp.py mcp`，stdio 工具为 `frostpunk`，参数如 `{"cmd":"turn"}`。也可用 `.\codex-game.ps1` 仅为当前 Codex CLI 进程配置该工具。不修改全局配置。长计划需要宿主支持足够长的工具超时，推荐 CLI。
 
-## 验证范围
+## 测试与计量
 
-- 实机已从第 26 天存档签署决斗场法令，找到位置并建造，读取和确认建成通知。工业温室完成后启动工棚研究。验证了猎人小屋调配、侦察队改道回城、前哨与侦察队组建和解散、已有前哨运输信息、暴风雪不可达提示。
-- 尚未实测新前哨从派出到建站的全程、多分支剧情、所有科技和法令、其他剧本或完整通关。游戏允许点击的控件可能因冷却、资源或遮挡而无效。根据返回值确认结果，勿盲目重试。
-- 目前不自动移动镜头、不铺路、不接管存档菜单。战役长时间无人值守仍需进一步验证。希望与不满采用界面进度条估算，特殊法典可能替换这些指标。
-- `python -m unittest -q` 只运行离线测试。格式与静态检查可用 `ruff format --check .` 和 `ruff check .`。
+`python -B -m unittest -q` 仅运行离线测试。可选 `ruff format --check .` 和 `ruff check .`。只读实测要求游戏停在同一城市画面，测试期间不改变视角。
 
-## 按需启用 MCP
+```powershell
+git archive --format=zip -o .local/baseline-5e6d8db.zip 5e6d8db
+Expand-Archive -LiteralPath .local/baseline-5e6d8db.zip -DestinationPath .local/baseline-5e6d8db
+python -B bench.py --legacy
+python -B bench.py
+```
 
-日常使用 CLI。需要 stdio 时用 `python fp.py mcp`，唯一工具为 `frostpunk`，参数如 `{"cmd":"brief"}`。在 PowerShell 中执行 `.\codex-game.ps1` 可只为本次 Codex CLI 进程传入 MCP 配置。用 `.\codex-game.ps1 mcp get frostpunk` 检查。项目不自动注册服务，也不写用户级配置。
+首次在全新检出中运行前先创建 `.local`。测试报告和适用范围见 [验证记录](VALIDATION.md)。`.local/turn.json` 仅保存该局排程，`.local/calls.jsonl` 仅在本机记录 turn 和 act 命令、返回正文与耗时。两者均被 Git 忽略。`python metrics.py` 统计已记录调用，若存在本机测试用的 `.local/tokenbench` 及 o200k_base 缓存，还会离线计算指令与返回正文 Token。游戏进程不加载分词器。
 
 ## 参考
 
-版本偏移、系统编号和控件结构参考 [FrostpunkArchipelago](https://github.com/MaskedAuriel/FrostpunkArchipelago/tree/adab5e325399593c6f44736b87ae1542f48e6d1c)（MIT，见 THIRD_PARTY_LICENSE.txt）。本项目独立实现外部只读采集和游戏操作，无需安装该模组。另参考 [FrostPunk2Agent](https://github.com/BumpyClock/FrostPunk2Agent) 的命令分层，二代的 UE4SS 接口不适用于一代。
+版本偏移、系统编号和控件结构参考 [FrostpunkArchipelago](https://github.com/MaskedAuriel/FrostpunkArchipelago/tree/adab5e325399593c6f44736b87ae1542f48e6d1c)（MIT，见 THIRD_PARTY_LICENSE.txt）。无需安装模组。另参考 [FrostPunk2Agent](https://github.com/BumpyClock/FrostPunk2Agent) 的命令分层。一代独立实现。

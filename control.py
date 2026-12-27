@@ -47,12 +47,14 @@ def point(game, x, y):
     return pt
 
 
-def click(game, pos, hover=False):
+def click(game, pos, hover=False, *, settle=None, guard=None):
     pt = point(game, *pos)
     u = foreground(game)
     if not u.SetCursorPos(pt.x, pt.y):
         raise GameError("cursor unavailable")
-    time.sleep(0.13)
+    time.sleep(0.055 if settle is not None else 0.13)
+    if guard:
+        guard()
     actual = W.POINT()
     u.GetCursorPos(C.byref(actual))
     now = point(game, *pos)
@@ -64,15 +66,15 @@ def click(game, pos, hover=False):
             time.sleep(0.065)
         finally:
             u.mouse_event(4, 0, 0, 0, 0)
-    time.sleep(0.55 if hover else 0.42)
+    time.sleep(settle if settle is not None else (0.55 if hover else 0.42))
 
 
-def key(game, keycode):
+def key(game, keycode, hold=0.06, settle=0.4):
     u = foreground(game)
     scan = u.MapVirtualKeyW(keycode, 0)
     u.keybd_event(keycode, scan, 0, 0)
     try:
-        time.sleep(0.06)
+        time.sleep(hold)
     finally:
         u.keybd_event(keycode, scan, 2, 0)
-    time.sleep(0.4)
+    time.sleep(settle)
