@@ -1,0 +1,154 @@
+"""Read the running simulation. IDs use the game's entity names."""
+
+from collections import Counter
+from math import isfinite
+from struct import unpack
+
+from memory import GameError
+
+MATERIALS = {
+    "Coal": "煤",
+    "Wood": "木",
+    "Steel": "钢",
+    "Steam Cores": "芯",
+    "Raw Food": "生食",
+    "Food Rations": "餐",
+    "Augmentation parts": "义肢",
+}
+
+
+class City:
+    def __init__(self, game):
+        self.g = game
+        self.num = game.num
+        self.system = game.system
+        self.time = self.system(4)
+        if not self.time or not self.system(63):
+            raise GameError("请先进入城市，主菜单和读档期间不可用")
+
+    def paused(self):
+        data = self.g.read(self.time + 224, 1)
+        if data not in (b"\x00", b"\x01"):
+            raise GameError("时间状态不可用")
+        return bool(data[0])
+
+    def resources(self):
+        items = {}
+        for a in self.g.array(self.system(63) + 0x2240, 112, 64):
+            name = self.g.name(self.num(a))
+            if name in MATERIALS:
+                items[MATERIALS[name]] = self.num(a + 8, "i")
+        if len(items) < 6:
+            raise GameError("资源表暂不可用")
+        return items
+
+    def policy(self, law=False):
+        table = self.system(34) + 216 if law else self.system(65) + 0x2248
+        stride = 24 if law else 16
+        for a in self.g.array(table, stride):
+            obj = self.num(a)
+            yield self.g.name(obj + 24), self.num(a + stride - 8, "I"), obj
+
+    def adopted(self, law=False):
+        return [
+            name.split("]")[-1].strip() if law else name
+            for name, state, _ in self.policy(law)
+            if state == 2
+        ]
+
+    def research(self):
+        sys = self.system(65)
+        active = self.num(sys + 0x2260)
+        if active:
+            return (
+                self.g.name(active + 24)
+                + " "
+                + str(int(self.num(sys + 0x2270, "f") * 100))
+                + "%"
+            )
+        return "空闲"
+
+    def entities(self, index):
+        for a in self.g.array(self.system(index) + 0x2078, 16):
+            obj = self.num(a)
+            yield self.g.name(obj + 72), obj, self.num(a + 8)
+
+    def teams(self):
+        return [name for name, _, _ in self.entities(104)]
+
+    def selected(self):
+        t = self.system(76) + 0x2250
+        return self.num(self.num(t)) if self.num(t + 8, "I") == 1 else 0
+
+    def ghost(self):
+        for _, _, comp in self.entities(140):
+            if self.g.classname(comp) == "FrostpunkBuildingGhostComponent":
+                return comp
+        return None
+
+    def placement(self):
+        c = self.ghost()
+        if not c:
+            raise GameError("未进入建筑放置模式")
+        data = self.g.read(c + 48, 44)
+        if not data:
+            raise GameError("预览已失效")
+        return max(data[0], 2 if data[16] else 0, 1 if data[40] else 0)
+
+    def camera(self):
+        addr = self.num(self.system(8) + 168)
+        data = self.g.read(addr + 528, 64)
+        if not data:
+            raise GameError("相机不可用")
+        return unpack("<16f", data)
+
+    @staticmethod
+    def project(matrix, x, z, y=0):
+        v = (x, y, z, 1)
+        a, b, w = [sum(v[k] * matrix[k * 4 + j] for k in range(4)) for j in (0, 1, 3)]
+        if w <= 0 or not all(map(isfinite, (a, b, w))):
+            return None
+        px, py = round(640 * (1 + a / w)), round(360 * (1 - b / w))
+        if 45 < px < 1220 and 88 < py < 610 and not (px < 285 and py > 380):
+            return px, py
+        return None
+
+    def buildings(self):
+        rows = {o: name for name, o, _ in self.entities(139)}
+        jobs = {o for _, o, _ in self.entities(124)}
+        construction = {o for _, o, _ in self.entities(141)}
+        workers = {}
+        for name, obj, c in self.entities(125):
+            if obj in jobs:
+                rows.setdefault(obj, name)
+                workers[obj] = self.num(c + 64, "I")
+        for obj, name in rows.items():
+            data = self.g.read(obj + 256, 12)
+            if name and data:
+                x, y, z = unpack("<3f", data)
+                yield name, obj, x, z, y, workers.get(obj), obj in construction
+
+    def list_buildings(self, query):
+        buildings = list(self.buildings())
+        if not query:
+            return dict(Counter(n.split("*")[0] for n, *_ in buildings))
+        matrix = self.camera()
+        return [
+            f"{n} {x:.0f},{z:.0f}"
+            + (f" 人{count}" if count is not None else "")
+            + (" 施工" if work else "")
+            + ("" if self.project(matrix, x, z, y) else " 屏外或遮挡")
+            for n, _, x, z, y, count, work in buildings
+            if query.lower() in n.lower()
+            or query == "*"
+            or query == "施工"
+            and work
+            or query == "空岗"
+            and count == 0
+        ]
+
+    def staff_count(self, entity):
+        for _, obj, c in self.entities(125):
+            if obj == entity:
+                return self.num(c + 64, "I")
+        raise GameError("所选建筑无劳动力数据")
