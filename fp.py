@@ -27,7 +27,9 @@ class Session:
     def call(self, cmd):
         from metrics import record
 
-        if cmd != "turn" and not cmd.startswith(("act ", "turn ")):
+        if cmd not in ("turn", "play") and not cmd.startswith(
+            ("act ", "turn ", "play ")
+        ):
             return self.dispatch(cmd)
         start = time.monotonic()
         try:
@@ -54,6 +56,7 @@ class Session:
             "teams",
             "research",
             "buildings",
+            "deposits",
             "laws",
             "watch",
         ):

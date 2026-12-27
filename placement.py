@@ -26,7 +26,7 @@ def pan(city, x, z, guard):
         raise GameError("镜头未能到达目标")
 
 
-def preview(city, pos, ghost):
+def preview(city, pos, ghost, clear=False):
     if not ghost or city.ghost() != ghost:
         raise GameError("放置模式已变更")
     obj = city.g.value(ghost + 24)
@@ -50,7 +50,7 @@ def preview(city, pos, ghost):
         ):
             sleep(0.022)
             if coords == location() and city.ghost() == ghost:
-                return city.placement() == 0
+                return city.placement(clear) == 0
         if monotonic() >= deadline:
             return False
         sleep(0.013)

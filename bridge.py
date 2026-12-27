@@ -105,7 +105,9 @@ class Bridge:
             if signals.guard():
                 return False
             if time.monotonic() > end:
-                raise GameError("未确认暂停，请检查游戏")
+                # Space may be ignored while the opening camera animation runs.
+                # Only use the idempotent HUD pause button as fallback.
+                return bool(self.pause().get("暂停"))
             time.sleep(0.03)
         return True
 
@@ -229,7 +231,7 @@ class Bridge:
 
         return {"可建": search(self.city, [radius], 4)}
 
-    def place(self, x, z):
+    def place(self, x, z, clear=False):
         c = self.city
         pos = c.project(c.camera(), x, z)
         if not pos:
@@ -237,12 +239,13 @@ class Bridge:
         from placement import preview
 
         ghost = c.ghost()
-        if not preview(c, pos, ghost):
+        if not preview(c, pos, ghost, clear):
             return {
                 "已下单": False,
                 "原因": self.frame().values("SIMPLE_TOOLTIP") or ["位置有警告或无效"],
             }
         before = {n for n, _, _ in c.entities(139)}
+        in_progress = {o for o, _ in c.components(141)}
         from signals import Signals
 
         monitor = Signals(c)
@@ -252,7 +255,7 @@ class Bridge:
                 not c.paused()
                 or monitor.guard()
                 or ghost != c.ghost()
-                or c.placement() != 0
+                or c.placement(clear) != 0
             ):
                 raise GameError("预览已变化")
 
@@ -260,17 +263,25 @@ class Bridge:
         deadline = time.monotonic() + 2.0
         while True:
             added = sorted({n for n, _, _ in c.entities(139)} - before)
-            if added or time.monotonic() > deadline:
+            upgrades = [
+                n for n, o, _ in c.entities(141) if o not in in_progress and n in before
+            ]
+            if added or upgrades or time.monotonic() > deadline:
                 break
             time.sleep(0.12)
         return {
             "新增": added,
+            "升级": upgrades,
             "仍在放置": bool(c.ghost()),
-            "提示": [] if added else self.frame().values("SIMPLE_TOOLTIP"),
+            "提示": [] if added or upgrades else self.frame().values("SIMPLE_TOOLTIP"),
         }
 
     def execute(self, cmd):
         args = cmd.split()
+        if args and args[0] == "play":
+            from campaign import schedule
+
+            return schedule(self, cmd.strip()[4:].strip())
         if args and args[0] in ("turn", "act"):
             from turn import Turn
 
@@ -286,6 +297,12 @@ class Bridge:
         c = self.city
         if op == "help":
             return HELP
+        if op == "deposits":
+            return [
+                f"{k}{n if n < 2147483647 else '∞'} {name} {x},{z}"
+                for name, k, n, x, z in c.deposits()
+                if not target or k == target
+            ]
         if op == "buildings":
             return c.list_buildings(target)
         if op == "laws":

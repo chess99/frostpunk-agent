@@ -105,6 +105,8 @@ class Signals:
             n.path(): n.ptr
             for n in panel.texts
             if n.name == "OUTSIDE_VALUE"
+            or n.name == "PROGRESS_TEXT"
+            and "TECHNOLOGY_BUTTON" in n.path()
             or n.name == "TEXT"
             and any(
                 s in n.path()
@@ -144,6 +146,7 @@ class Signals:
         return (
             find("OUTSIDE_VALUE"),
             amount("TOTAL"),
+            find("PROGRESS_TEXT"),
             tuple(
                 amount(job)
                 for job in (
@@ -239,19 +242,23 @@ class Signals:
         if paused > 1:
             raise GameError("时间状态不可用")
         h = now / self.scale
-        start, duration = unpack("<QQ", self.g.require(self.law + 240, 16))
+        # A new game uses INT64_MIN for "no law signed".
+        start, duration = unpack("<qQ", self.g.require(self.law + 240, 16))
         cooldown = (
             max(0, (start + duration) / self.scale - h)
             if duration < self.scale * 2400
             else None
         )
-        temp, pop, free = self.population()
+        temp, pop, progress, free = self.population()
+        tech = self.city.research()
+        if progress.endswith("%") and tech != "空闲":
+            tech = tech.rsplit(" ", 1)[0] + " " + progress
         return Snapshot(
             h,
             bool(paused),
             modal,
             self.city.resources(),
-            self.city.research(),
+            tech,
             cooldown,
             self.moves(h),
             self.notifications(),

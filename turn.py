@@ -41,7 +41,14 @@ def event(q, bridge=None):
                 current = bridge.frame()
                 if current.context != q.context:
                     raise GameError("事件变化")
-                effect = current.first("CHOICE_DESCRIPTION")
+                effect = " ".join(
+                    v
+                    for v in (
+                        current.first("CHOICE_DESCRIPTION"),
+                        current.first("EFFECT_TEXT"),
+                    )
+                    if v
+                )
                 if effect:
                     effects[token] = " · " + effect
             except GameError:
@@ -51,12 +58,17 @@ def event(q, bridge=None):
             n.text
             for n in q.texts
             if q.relevant(n)
-            and n.name != "CHOICE_DESCRIPTION"
+            and n.name not in ("CHOICE_DESCRIPTION", "EFFECT_TEXT")
             and not any(a.kind == "UIButton" for a in n.lineage())
         ],
         "选项": {
             token: (
-                label or ("确认" if n.name == "CLOSE_BUTTON" else "选项" + str(i + 1))
+                label
+                or (
+                    "确认"
+                    if n.name in ("BUTTON_CLOSE", "CLOSE_BUTTON")
+                    else "选项" + str(i + 1)
+                )
             )
             + effects.get(token, "")
             for i, (token, n, label) in enumerate(q.choices())
@@ -185,12 +197,15 @@ class Turn:
             return s.project == "空闲"
         if op == "law":
             return s.cooldown == 0
-        if op == "build":
+        if op in ("build", "site"):
             return all(
                 s.resources[k] >= v for k, v in self.opts.get("build_min", {}).items()
             )
-        if op in ("staff", "maintain"):
-            return args[0] != "new" and " ".join(args[:-2]) not in s.works
+        if op in ("staff", "maintain", "shift"):
+            return (
+                args[0] != "new"
+                and " ".join(args[:-1] if op == "shift" else args[:-2]) not in s.works
+            )
         if op == "route":
             check(args[0] in s.routes, "队伍不存在")
             return s.routes[args[0]] is None
@@ -212,6 +227,25 @@ class Turn:
         op, *args = job
         name = " ".join(args)
         target = ALIASES.get(name, name)
+        if op == "lots":
+            return nav.lots(target)
+        if op == "petition":
+            q = nav.city()
+            check(target in q.petitions(), "请求已变化")
+            marker = q.find(target)
+            x, y = marker.center()
+            if x <= 65 or y >= 610 or x >= 1215 or y <= 90:
+                from layout import Layout
+
+                pan(self.c, *Layout(list(self.c.buildings())).center, nav.guard)
+                q = nav.city()
+                check(target in q.petitions(), "镜头移动后请求发生变化")
+                marker = q.find(target)
+            nav.hit(marker)
+            return event(
+                nav.wait(lambda f: f.mode == "event" and bool(f.choices()), 0.45),
+                self.b,
+            )
         if op == "options":
             return self.options(name)
         if op == "inspect":
@@ -222,13 +256,23 @@ class Turn:
             nav.tech(target)
         elif op == "law":
             nav.law(target)
-        elif op == "build":
-            added = nav.build(target)
+        elif op in ("build", "site"):
+            added = nav.build(
+                ALIASES.get(args[0], args[0]),
+                tuple(map(int, args[1:3])) if op == "site" else None,
+                clear=op == "site" and args[-1] == "清障",
+            )
             for queued in self.jobs:
-                if queued[0] == "build":
+                if queued[0] in ("build", "site"):
                     break
-                if queued[:2] == ["staff", "new"]:
+                if queued[0] in ("staff", "shift") and queued[1] == "new":
                     queued[1] = added
+        elif op == "heat":
+            nav.heat(int(name))
+        elif op == "heater":
+            nav.heater(" ".join(args[:-1]), args[-1] == "on")
+        elif op == "shift":
+            nav.shift(" ".join(args[:-1]), args[-1] == "long")
         elif op in ("staff", "maintain"):
             building = " ".join(args[:-2])
             role, num = args[-2:]
@@ -237,6 +281,8 @@ class Turn:
             )
         elif op in ("send", "route"):
             nav.deploy(args[0], args[1])
+        elif op == "explore":
+            nav.explore(args[0])
         elif op == "recruit":
             nav.recruit(args[0], args[1] if len(args) > 1 else None)
         elif op == "disband":
@@ -250,6 +296,9 @@ class Turn:
             nav.road([tuple(map(int, args[:2])), tuple(map(int, args[2:]))])
         elif op == "choose":
             self.b.execute("choose " + target)
+            q = self.b.frame()
+            if q.world and q.mode in ("world", "site") and self.c.paused():
+                self.nav.close(q)
         else:
             raise GameError("未知动作")
         return None
@@ -266,6 +315,11 @@ class Turn:
             reasons = d.observe(initial)
             result = d.packet(initial, reasons, True)
             result["任务"] = q.values("EXT_QUEST_PANEL")
+            if q.petitions():
+                result["市民请求"] = q.petitions()
+            broken = self.c.isolated()
+            if broken:
+                result["断路"] = broken
             result["暂停"] = initial.paused
             previous = self.load(initial)
             if previous.get("jobs"):
@@ -281,7 +335,7 @@ class Turn:
         else:
             self.opts, self.jobs = parse(cmd)
             for job in self.jobs:
-                if job[0] in ("route", "send"):
+                if job[0] in ("route", "send", "explore"):
                     if job[1].isdigit():
                         check(int(job[1]) <= len(initial.routes), "队伍不存在")
                         job[1] = list(initial.routes)[int(job[1]) - 1]

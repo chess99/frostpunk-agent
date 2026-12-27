@@ -52,6 +52,32 @@ class City:
             raise GameError("资源表暂不可用")
         return items
 
+    def deposits(self, trees=False):
+        """Match source template GUIDs to the current economy definitions."""
+        self.resources()
+        kinds = {
+            self.g.require(o + 8, 16): MATERIALS[name]
+            for o, name in self.materials.items()
+            if name in MATERIALS
+        }
+        for n, o, a in self.entities(184):
+            if n.startswith("RES_Wood_") and not trees:
+                continue
+            kind = kinds.get(self.g.read(self.num(a + 32) + 40, 16))
+            if not kind:
+                continue
+            x, _, z = unpack("<3f", self.g.require(o + 256, 12))
+            yield n, kind, self.g.value(a + 88, "i"), round(x), round(z)
+
+    def isolated(self):
+        # Byte 0x32 distinguishes a route to the generator from a local street.
+        works = {o for o, _ in self.components(141)}
+        return [
+            name
+            for name, o, a in self.entities(192)
+            if o not in works and not self.g.value(a + 50, "B")
+        ]
+
     def policy(self, law=False):
         table = self.system(34) + 216 if law else self.system(65) + 0x2248
         stride = 24 if law else 16
@@ -102,13 +128,27 @@ class City:
                 return comp
         return None
 
-    def placement(self):
+    def placement(self, clear=False):
         c = self.ghost()
         if not c:
             raise GameError("未进入建筑放置模式")
         data = self.g.read(c + 48, 44)
         if not data:
             raise GameError("预览已失效")
+        if (
+            data[0] == 1
+            and unpack("<I", data[16:20])[0] == 0
+            and 1 <= unpack("<I", data[40:44])[0] <= 4
+        ):
+            allowed = {"@Errors/Streets/AdjacentNormalStreetNotConstructed"}
+            if clear:
+                allowed.add("@Errors/Buildings/PlacementWillDestroyResourceSource")
+            warnings = [
+                self.g.name(unpack("<Q", data[32:40])[0] + i * 8)
+                for i in range(data[40])
+            ]
+            if all(w in allowed for w in warnings):
+                return 0
         return max(data[0], 2 if data[16] else 0, 1 if data[40] else 0)
 
     def camera(self):

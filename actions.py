@@ -6,7 +6,7 @@ from math import hypot
 from control import click, key
 from memory import GameError
 from panel import OPEN, require_one
-from placement import pan, search
+from placement import pan
 from signals import Signals
 
 BUILDINGS = {
@@ -17,7 +17,7 @@ BUILDINGS = {
     "Tech": "灯塔 前哨队调度站 工作站 工厂 蒸汽枢纽",
     "Faith": "神龛 圣殿 祈祷室 信仰守护者 野外厨房",
 }
-ALIASES = {"医疗站": "救护站", "工作坊": "工作站", "猎人屋": "猎人小屋", "汤": "薄汤"}
+ALIASES = {"医疗站": "救护站", "工作坊": "工作站", "猎人屋": "猎人小屋", "薄汤": "汤"}
 LAW_GRID = {
     "决斗场": "-5,-2",
     "酒馆": "-8,-1",
@@ -28,7 +28,7 @@ LAW_GRID = {
     "器官移植": "8,4",
     "养护所": "0,7",
     "假肢": "0,9",
-    "薄汤": "-6,2",
+    "汤": "-6,2",
     "食品添加剂": "-6,2",
     "根治疗法": "0,3",
     "维持生命": "0,3",
@@ -190,7 +190,7 @@ class Navigator:
             self.close(q)
             return info
         action = q.named("START_RESEARCH_BUTTON")
-        if "开始" not in self.labels(q, action):
+        if self.labels(q, action) not in ("开始", "升级") or not action.flags & 8:
             raise GameError("科技未解锁、已完成或资源不足")
         self.hit(action)
         wait_for(self.c.research, lambda v: v != "空闲")
@@ -296,24 +296,83 @@ class Navigator:
                 )
             hits = by_text(q, target, "BUILDING_BUTTON")
             if hits:
-                self.hit(require_one(hits))
+                button = require_one(hits)
+                if not button.flags & 8:
+                    self.close(q)
+                    raise GameError(target + "不可用，请检查库存或前置条件")
+                self.hit(button)
                 wait_for(self.c.ghost, bool)
                 time.sleep(0.2)
                 return
         raise GameError("当前不可建造：" + target)
 
-    def build(self, target, coords=None):
+    def lots(self, target):
+        """Offer separated buildable lots without buying any building."""
+        from layout import Layout, distance
+        from placement import preview
+
+        layout = Layout(list(self.c.buildings()))
+        pan(self.c, *layout.center, self.guard)
+        self.prepare_build(target)
+        ghost = self.c.ghost()
+        matrix = self.c.camera()
+        candidates = []
+        try:
+            for lot in layout.rank(target):
+                xz = (lot.x, lot.z)
+                if any(distance(xz, other["地块"]) < 19 for other in candidates):
+                    continue
+                point = self.c.project(matrix, *xz)
+                if not point:
+                    continue
+                self.guard()
+                if not preview(self.c, point, ghost):
+                    continue
+                obj = self.g.value(ghost + 24)
+                pos = tuple(round(self.g.value(obj + i, "f")) for i in (256, 264))
+                if any(distance(pos, other["地块"]) < 16 for other in candidates):
+                    continue
+                item = layout.explain(target, pos)
+                item["指令"] = f"site {target} {lot.x} {lot.z}"
+                candidates.append(item)
+                if len(candidates) == 4:
+                    break
+        finally:
+            if self.c.ghost() == ghost and self.c.paused():
+                self.close()
+        return {"建筑": target, "可选位置": candidates}
+
+    def build(self, target, coords=None, clear=False):
+        from layout import Layout
+        from placement import preview
+
+        layout = Layout(list(self.c.buildings()))
+        pan(self.c, *(coords or layout.center), self.guard)
         self.prepare_build(target)
         if not coords:
-            coords = one(
-                search(self.c, [22, 33, 44, 56, 68], guard=self.guard), "安全地块"
-            )
+            matrix = self.c.camera()
+            ghost = self.c.ghost()
+            for lot in layout.rank(target):
+                pos = self.c.project(matrix, lot.x, lot.z)
+                if not pos:
+                    continue
+                self.guard()
+                if preview(self.c, pos, ghost):
+                    coords = (lot.x, lot.z)
+                    break
+            if not coords:
+                self.close()
+                raise GameError("没有安全地块，请延伸街道")
         self.guard()
-        result = self.b.place(*coords)
-        if not result.get("新增"):
-            raise GameError("未确认施工，请查看地块")
+        result = self.b.place(*coords, clear=clear)
+        placed = result.get("新增") or result.get("升级")
         self.close()
-        return result["新增"][0]
+        if not placed:
+            raise GameError(
+                "地块不可用 "
+                + " ".join(result.get("原因", []) or result.get("提示", []))
+            )
+        return placed[0]
 
     def road(self, points):
         self.city()
@@ -362,7 +421,10 @@ class Navigator:
         pos = self.c.project(self.c.camera(), x, z, y)
         if not pos:
             raise GameError("建筑被遮挡")
-        for dy in (0, -10, 9, -20):
+        for dy in (0, 0, -10, 9, -20):
+            pos = self.c.project(self.c.camera(), x, z, y)
+            if not pos:
+                break
             xy = (pos[0], pos[1] + dy)
             click(self.g, xy, True, settle=0.05)
 
@@ -372,7 +434,12 @@ class Navigator:
                     raise GameError("预选目标已改变")
 
             if self.g.value(self.c.system(76) + 0x2298) == obj:
-                click(self.g, xy, guard=check, settle=0.15)
+                try:
+                    click(self.g, xy, guard=check, settle=0.15)
+                except GameError as error:
+                    if str(error) != "预选目标已改变":
+                        raise
+                    continue
                 return self.wait(
                     lambda f: f.mode == "building" and self.c.selected() == obj, 0.3
                 )
@@ -464,7 +531,35 @@ class Navigator:
             raise GameError("岗位调配超限")
         self.close()
 
-    def deploy(self, identity, target):
+    def heat(self, level):
+        q = self.select("Generator_000")
+        control = q.find(
+            f"蒸汽等级{level}" if level else "停止运转", "STEAM_LEVEL_BUTTON"
+        )
+        if not control.flags & 8:
+            raise GameError("蒸汽等级尚未解锁")
+        self.hit(control)
+        self.close()
+
+    def heater(self, name, on=True):
+        q = self.select(name)
+        button = q.named("ABILITY", "BOILER_ABILITIES")
+        if bool(button.flags & 64) != on:
+            if not button.flags & 8:
+                raise GameError("加热器不可用")
+            self.hit(button)
+        self.close()
+
+    def shift(self, name, long=True):
+        q = self.select(name)
+        node = q.named("TOGGLE_BUTTON_RIGOR")
+        if not node.flags & 8:
+            raise GameError("当前班次锁定")
+        if bool(node.flags & 64) != long:
+            self.hit(node)
+        self.close()
+
+    def team_site(self, identity):
         obj = one([o for n, o, _ in self.c.entities(104) if n == identity], "队伍")
 
         def button(q):
@@ -484,6 +579,18 @@ class Navigator:
             q = self.wait(lambda f: f.world, 0.95)
         if not button(q).flags & 64:
             raise GameError("未选中指定队伍")
+        return q, button
+
+    def explore(self, identity):
+        q, _ = self.team_site(identity)
+        n = q.named("REVEAL_BUTTON", "EXT_WORLD_MAP_SELECTION_PANEL")
+        if not n.flags & 8:
+            raise GameError("目前无法探索")
+        self.hit(n)
+        self.wait(lambda f: f.mode == "event" or "REVEAL_BUTTON" not in f.names, 0.5)
+
+    def deploy(self, identity, target):
+        q, button = self.team_site(identity)
         dest = q.find(target)
         if not any(s in dest.path() for s in ("/SITE_SELECTOR/", "/CITY_SELECTOR/")):
             raise GameError("目的地无效")

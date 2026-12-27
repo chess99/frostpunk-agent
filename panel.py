@@ -37,6 +37,8 @@ BLOCKED = (
 IGNORE = {
     "MODAL_GUARD",
     "Lock_Background_Button",
+    "BUTTON_HIDE",
+    "HIDE_BLOCKER",
     "HANDLE_INPUT",
     "BLOCK_EVENTS",
     "block_input_button",
@@ -54,7 +56,23 @@ PANELS = {
 
 
 def clean(txt):
-    return " ".join(re.sub(r"\|#[^|]*\|", "", txt.replace("|_|", "")).split())
+    text = re.sub(r"\|#[^|]*\|", "", txt.replace("|_|", "").replace("|_4|", " "))
+    for name, zh in (
+        ("Children", "儿童"),
+        ("Workers", "工人"),
+        ("Engineers", "工程师"),
+        ("GreatDanger", "高风险"),
+        ("Danger", "风险"),
+        ("Wood", "木材"),
+        ("FoodRations", "口粮"),
+        ("Coal", "煤"),
+        ("RawFood", "生食"),
+        ("Automatons", "机器人"),
+        ("SteamCores", "蒸汽核心"),
+        ("Steel", "钢材"),
+    ):
+        text = text.replace("|" + name + "|", zh)
+    return " ".join(text.split())
 
 
 def unique(items):
@@ -118,7 +136,8 @@ class Panel:
                     [
                         (self.paths[n.ptr], n.text)
                         for n in self.texts
-                        if self.relevant(n) and n.name != "CHOICE_DESCRIPTION"
+                        if self.relevant(n)
+                        and n.name not in ("CHOICE_DESCRIPTION", "EFFECT_TEXT")
                     ],
                 )
             )
@@ -181,6 +200,10 @@ class Panel:
                 ratio = c.num(bar.ptr + 0x290, "f")
                 if 0 <= ratio <= 1:
                     stats[label] = round(100 * ratio)
+        if "PROGRESS_TEXT" in self.names and stats["研究"] != "空闲":
+            progress = self.values("TECHNOLOGY_BUTTON", "PROGRESS_TEXT")
+            if progress:
+                stats["研究"] = stats["研究"].rsplit(" ", 1)[0] + " " + progress[0]
         stats["队伍"] = c.teams()
         times = self.values("EXT_EXPEDITION/", "ETA_TEXT")
         if times:
@@ -260,6 +283,13 @@ class Panel:
                         name.split("]")[-1].strip() + ("✓" if state == 2 else "")
                     )
         return result
+
+    def petitions(self):
+        return [
+            token
+            for token, n, _ in self.choices()
+            if "/DILEMMA/" in n.path() and n.name == "BUTTON"
+        ]
 
     def describe(self, detail=False):
         choices = self.choices()

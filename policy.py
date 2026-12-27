@@ -106,10 +106,17 @@ def parse(text):
                 "research",
                 "law",
                 "send",
+                "explore",
                 "recruit",
                 "route",
                 "choose",
                 "road",
+                "shift",
+                "heater",
+                "lots",
+                "petition",
+                "heat",
+                "site",
                 "move",
                 "disband",
                 "inspect",
@@ -123,6 +130,11 @@ def parse(text):
                 len(args) == 2
                 and ("*" in args[0] or args[0].isdigit() and 1 <= int(args[0]) <= 20)
             )
+        elif op == "explore":
+            check(
+                len(args) == 1
+                and ("*" in args[0] or args[0].isdigit() and 1 <= int(args[0]) <= 20)
+            )
         elif op == "staff":
             check(
                 len(args) >= 3
@@ -130,6 +142,21 @@ def parse(text):
                 and (
                     args[-1] == "max" or args[-1].isdigit() and 0 <= int(args[-1]) <= 25
                 )
+            )
+        elif op == "lots":
+            check(len(args) == 1)
+        elif op == "petition":
+            check(len(args) == 1 and args[0].startswith("@"))
+        elif op == "heater":
+            check(len(args) >= 2 and args[-1] in ("on", "off"))
+        elif op == "shift":
+            check(len(args) >= 2 and args[-1] in ("long", "normal"))
+        elif op == "heat":
+            check(len(args) == 1 and args[0] in ("0", "1", "2", "3", "4"))
+        elif op == "site":
+            check(
+                (len(args) == 3 or len(args) == 4 and args[3] == "清障")
+                and all(abs(int(v)) <= 400 for v in args[1:3])
             )
         elif op in ("move", "road"):
             check(
@@ -167,12 +194,15 @@ def parse(text):
                 ]
             )
             continue
-        if op == "staff" and args[0] == "new":
-            check(any(job[0] == "build" for job in jobs), "staff new 需要前置建造")
+        if op in ("staff", "shift") and args[0] == "new":
+            check(any(job[0] in ("site", "build") for job in jobs), "new 需要前置建造")
         jobs.append(parts)
     check(
         len(jobs) <= 64
-        and (len(jobs) == 1 or not any(j[0] in ("inspect", "options") for j in jobs))
+        and (
+            len(jobs) == 1
+            or not any(j[0] in ("inspect", "options", "lots") for j in jobs)
+        )
     )
     return opts, jobs
 

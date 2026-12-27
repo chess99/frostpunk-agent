@@ -104,7 +104,7 @@ class TestGame(unittest.TestCase):
             patch("bridge.click") as click,
         ):
             self.assertFalse(b.place(2, 3)["已下单"])
-            preview.assert_called_once_with(b.city, (500, 250), 123)
+            preview.assert_called_once_with(b.city, (500, 250), 123, False)
             click.assert_not_called()
 
     def test_modal_does_not_toggle_time(self):
