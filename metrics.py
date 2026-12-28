@@ -21,6 +21,7 @@ def record(cmd, start, value):
                 json.dumps(
                     {
                         "ts": int(time.time()),
+                        "finished_qpc_ns": time.perf_counter_ns(),
                         "ms": round(1000 * (time.monotonic() - start)),
                         "cmd": cmd,
                         "result": value,
