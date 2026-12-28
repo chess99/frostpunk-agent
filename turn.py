@@ -5,7 +5,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from actions import ALIASES, LAW_GRID, Navigator, resolve, wait_for
+from actions import LAW_GRID, Navigator, resolve, wait_for
 from memory import GameError
 from placement import pan
 from policy import Decisions, check, parse
@@ -238,7 +238,7 @@ class Turn:
         if op in ("district", "site", "build", "lots"):
             args[0] = resolve("建筑", args[0])
         name = " ".join(args)
-        target = ALIASES.get(name, name)
+        target = name
         if op == "lots":
             return nav.lots(target)
         if op == "petition":
@@ -263,14 +263,14 @@ class Turn:
         if op == "inspect":
             item = " ".join(args[1:])
             fn = nav.tech if args[0] == "research" else nav.law
-            return {"详情": fn(ALIASES.get(item, item), False)}
+            return {"详情": fn(item, False)}
         if op == "research":
             nav.tech(target)
         elif op == "law":
             nav.law(target)
         elif op in ("build", "site"):
             added = nav.build(
-                ALIASES.get(args[0], args[0]),
+                args[0],
                 tuple(map(int, args[1:3])) if op == "site" else None,
                 clear=op == "site" and args[-1] == "清障",
             )
@@ -290,9 +290,9 @@ class Turn:
         elif op == "abilities":
             return {"技能": nav.ability(name)}
         elif op == "cook":
-            nav.cook(*args)
+            nav.cook(args[0], resolve("食谱", args[1]))
         elif op == "produce":
-            nav.produce(args[0], args[1], int(args[2]))
+            nav.produce(args[0], resolve("排产", args[1]), int(args[2]))
         elif op == "district":
             nav.district(args[0], *map(int, args[1:4]), clear=args[-1] == "清障")
         elif op == "upgrade":

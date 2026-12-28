@@ -544,6 +544,10 @@ def timeline(folder, state):
                             item["error"] = True
                         if data.get("事件"):
                             item["event"] = str(data["事件"])[:220]
+                            if data.get("选项"):
+                                item["options"] = data["选项"]
+                            if data.get("不可用"):
+                                item["unavailable"] = data["不可用"]
                         if row["cmd"].startswith("choice ") and data.get("点击"):
                             item.update(
                                 type="choice",

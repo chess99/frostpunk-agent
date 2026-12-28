@@ -122,11 +122,12 @@ class Layout:
             "距塔": round(distance(pos, self.center)),
         }
 
-    def rank(self, kind, radii=RINGS, anchor=None):
+    def rank(self, kind, radii=RINGS, anchor=None, extra=()):
         targets = self.targets(kind)
         result = []
         if anchor is not None:
             radii = range(19, 112, 5)
+        probes = {}
         for r in radii:
             spacing = 6 if anchor is not None else 11.85
             step = 360 / max(10, round(2 * 3.14159 * r / spacing))
@@ -135,34 +136,39 @@ class Layout:
                 x = round(self.center[0] + r * cos(angle))
                 z = round(self.center[1] + r * sin(angle))
                 xy = (x, z)
-                nearest = min((distance(xy, a) for _, a in self.places), default=13)
-                warm = self.warm(xy)
-                count = sum(
-                    distance(xy, a) <= (30 if kind == "收集站" else 23) for a in targets
+                probes.setdefault(xy, r)
+        for x, z in extra:
+            probes[(x, z)] = distance(self.center, (x, z))
+        for xy, r in probes.items():
+            x, z = xy
+            nearest = min((distance(xy, a) for _, a in self.places), default=13)
+            warm = self.warm(xy)
+            count = sum(
+                distance(xy, a) <= (30 if kind == "收集站" else 23) for a in targets
+            )
+            # Higher scores are better. Preserve the central residential belt.
+            score = -abs(nearest - 12) * 0.55 - max(0, 10 - nearest) * 7 - r * 0.13
+            if kind in COLD:
+                score += 42 * warm
+                if kind in ("帐篷", "工棚", "房舍", "救护站"):
+                    score += 18 * (r <= 23)
+                else:
+                    score -= 25 * (r <= 23)
+            elif kind in OUTSIDE:
+                score -= 65 * warm + abs(r - 44) * 0.25
+            elif r <= 23:
+                score -= 32
+            if kind in ("帐篷", "房舍", "工棚"):
+                score += 3 * sum(
+                    n in HOUSING and distance(a, xy) < 23 for n, a in self.places
                 )
-                # Higher scores are better. Preserve the central residential belt.
-                score = -abs(nearest - 12) * 0.55 - max(0, 10 - nearest) * 7 - r * 0.13
-                if kind in COLD:
-                    score += 42 * warm
-                    if kind in ("帐篷", "工棚", "房舍", "救护站"):
-                        score += 18 * (r <= 23)
-                    else:
-                        score -= 25 * (r <= 23)
-                elif kind in OUTSIDE:
-                    score -= 65 * warm + abs(r - 44) * 0.25
-                elif r <= 23:
-                    score -= 32
-                if kind in ("帐篷", "房舍", "工棚"):
-                    score += 3 * sum(
-                        n in HOUSING and distance(a, xy) < 23 for n, a in self.places
-                    )
-                if kind in WORK:
-                    score += 4 * sum(
-                        n in JOBS and distance(a, xy) < 23 for n, a in self.places
-                    )
-                if kind in SERVICES or kind in ("收集站", "神龛", "蒸汽枢纽"):
-                    score += 26 * count
-                if anchor:
-                    score -= distance(xy, anchor) * 4
-                result.append(Lot(x, z, score, count, warm))
+            if kind in WORK:
+                score += 4 * sum(
+                    n in JOBS and distance(a, xy) < 23 for n, a in self.places
+                )
+            if kind in SERVICES or kind in ("收集站", "神龛", "蒸汽枢纽"):
+                score += 26 * count
+            if anchor:
+                score -= distance(xy, anchor) * 4
+            result.append(Lot(x, z, score, count, warm))
         return sorted(result, key=lambda x: -x.score)

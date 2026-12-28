@@ -8,6 +8,9 @@ from memory import GameError
 from panel import OPEN, Panel, require_one
 
 HELP = """turn 查看决策 | turn go 恢复 | turn 'research 工棚;build 帐篷 2' 下达并推进 | act '...' 只执行
+play go 接续顺序计划 | forecast 24 [方案JSON] 比较煤与餐库存
+map [x z] 城市路网 | blueprint x z 建筑 数量 [建筑 数量] [留空 x z 半径] | construct 方案编号
+compare law 法律 法律 | compare research 科技 科技 | compare routes 秩序与信仰 | names 别名
 play 'wait 6 arrival;explore 1' | act lots 建筑 | act site 建筑 x z | act upgrade 房舍 数量
 brief | delta | panel | events | buildings [类型/施工/空岗/*] | deposits | techs [科技名] | laws | research | teams | ending
 heating | act options needs/economy | act hub 枢纽ID 1/2/day/long/always | act overdrive on/off
@@ -254,7 +257,7 @@ class Bridge:
 
         return {"可建": search(self.city, [radius], 4)}
 
-    def place(self, x, z, clear=False):
+    def place(self, x, z, clear=False, expected=None):
         c = self.city
         pos = c.project(c.camera(), x, z)
         if not pos:
@@ -274,6 +277,12 @@ class Bridge:
         monitor = Signals(c)
 
         def validate():
+            if expected is not None:
+                from layout import distance
+                from planning import snap
+
+                if ghost != c.ghost() or distance(snap(c), expected) > 0.25:
+                    raise GameError("实际吸附位置已改变，停止下单")
             if (
                 not c.paused()
                 or monitor.guard()
@@ -301,6 +310,20 @@ class Bridge:
 
     def execute(self, cmd):
         args = cmd.split()
+        if args and args[0] in ("compare", "names"):
+            from compare import compare
+
+            return compare(self, args)
+        if args and args[0] in ("map", "blueprint", "construct"):
+            from planning import run
+
+            return run(self, cmd)
+        if args and args[0] == "forecast":
+            from forecast import forecast
+
+            if len(cmd) > 16384:
+                raise GameError("方案过长")
+            return forecast(self, cmd.strip()[8:].strip())
         if args and args[0] == "play":
             from campaign import schedule
             from turn import Turn
@@ -324,9 +347,10 @@ class Bridge:
         if op == "heating":
             return c.heating()
         if op == "techs":
+            from actions import resolve
             from research import options
 
-            return options(c, target)
+            return options(c, resolve("科技", target))
         if op == "deposits":
             return [
                 f"{k}{n if n < 2147483647 else '∞'} {name} {x},{z}"

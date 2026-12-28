@@ -12,18 +12,10 @@ from signals import Signals
 BUILDINGS = {
     "People": "帐篷 工棚 房舍 决斗场 雪坑 墓园 儿童庇护所 酒馆",
     "Medical": "救护站 医务所 养护所",
-    "Food": "伙房 猎人小屋 温室 工业温室 空中猎人",
-    "Resources": "采煤机 蒸汽采煤机 煤矿 蒸汽煤矿 高级煤矿 锯木场 蒸汽锯木厂 资源储备站 收集站 钢厂",
+    "Food": "伙房 猎人小屋 温室 工业温室 空中猎人小屋",
+    "Resources": "采煤机 蒸汽采煤机 煤矿 蒸汽煤矿 高级煤矿 锯木场 蒸汽锯木厂 资源储备站 大型资源储备站 收集站 钢厂 冰墙钻机 蒸汽冰墙钻机 蒸汽钢厂 高级制钢厂",
     "Tech": "灯塔 前哨队调度站 工作站 工厂 蒸汽枢纽",
     "Faith": "神龛 圣殿 祈祷室 信仰守护者 野外厨房",
-}
-ALIASES = {
-    "医疗站": "救护站",
-    "工作坊": "工作站",
-    "猎人屋": "猎人小屋",
-    "薄汤": "汤",
-    "假肢": "义肢",
-    "私酿酒": "私酿威士忌酒",
 }
 NAMES = {
     "建筑": {
@@ -38,8 +30,11 @@ NAMES = {
         "晨会": "晨间集会",
         "私酿酒": "私酿威士忌酒",
         "薄汤": "汤",
+        "假肢": "义肢",
     },
     "技能": {"巡逻": "巡逻队"},
+    "排产": {"假肢": "义肢"},
+    "食谱": {"薄汤": "汤"},
     "科技": {"灯塔：瞭望镜": "灯塔：立体镜片"},
     "地点": {"冰隙": "冰窟", "雪洞": "雪穴", "深坑": "深谷"},
 }
@@ -47,6 +42,10 @@ NAMES = {
 
 def resolve(kind, value):
     return NAMES[kind].get(value, value)
+
+
+class LawMismatch(GameError):
+    """The grid location exists but the requested branch is not visible."""
 
 
 LAW_GRID = {
@@ -362,11 +361,15 @@ class Navigator:
             self.hit(node, event=opened is not None)
             q = self.wait(lambda f: bool(f.first("TECH_NAME_TEXT")), 0.55)
             actual = q.first("TECH_NAME_TEXT")
-            if actual == expected or not commit and len(nodes) == 1:
+            if actual == expected or len(nodes) == 1:
                 break
         if not commit:
             result = q.describe(detail=True)["信息"]
             self.close(q)
+            if actual != expected:
+                raise LawMismatch(
+                    f"未找到{expected}，该格显示{actual}，请核对互斥项或名称"
+                )
             return result
         if actual != expected:
             raise GameError("请按实际法律名称签署，当前为" + actual)
@@ -377,7 +380,7 @@ class Navigator:
             lambda f: f.mode != "law" or bool(f.first("COOLDOWN_ACTIVE_TEXT")), 0.55
         )
 
-    def prepare_build(self, target):
+    def prepare_build(self, target, quote=False):
         q = self.open("build")
         names = [n.name for n in q.buttons if "BUILDING_TABS_PANEL" in n.path()]
         preferred = [tab for tab in names if target in BUILDINGS.get(tab, "").split()]
@@ -396,11 +399,43 @@ class Navigator:
                 if not button.flags & 8:
                     self.close(q)
                     raise GameError(target + "不可用，请检查库存或前置条件")
+                price = None
+                if quote:
+                    click(self.g, button.center(), True, guard=self.guard)
+                    tooltip = self.b.frame()
+                    price = tooltip.first("CONSTRUCTION_COST_TEXT") or ""
                 self.hit(button)
                 wait_for(self.c.ghost, bool)
                 time.sleep(0.2)
-                return
+                return price
+        self.close(q)
         raise GameError("当前不可建造：" + target)
+
+    def ranked(self, layout, target, anchor=None):
+        from streets import network, streetside
+
+        try:
+            roads = network(self.c)
+        except GameError:
+            return layout.rank(target, anchor=anchor)
+        extra = streetside(
+            roads, anchor or layout.center, 36 if anchor else 125, target == "蒸汽枢纽"
+        )
+        ranked = layout.rank(target, anchor=anchor, extra=extra)
+        if anchor:
+            return [
+                lot
+                for lot in ranked
+                if hypot(lot.x - anchor[0], lot.z - anchor[1]) <= 40
+            ][:160]
+        # Spread samples across distinct lots before retrying near the same snap.
+        diverse = []
+        for lot in ranked:
+            if all(hypot(lot.x - other.x, lot.z - other.z) >= 6 for other in diverse):
+                diverse.append(lot)
+            if len(diverse) >= 240:
+                break
+        return diverse
 
     def lots(self, target):
         """Offer separated buildable lots without buying any building."""
@@ -414,7 +449,7 @@ class Navigator:
         matrix = self.c.camera()
         candidates = []
         try:
-            for lot in layout.rank(target):
+            for lot in self.ranked(layout, target):
                 xz = (lot.x, lot.z)
                 if any(distance(xz, other["地块"]) < 19 for other in candidates):
                     continue
@@ -448,7 +483,7 @@ class Navigator:
         if not coords:
             matrix = self.c.camera()
             ghost = self.c.ghost()
-            for lot in layout.rank(target):
+            for lot in self.ranked(layout, target):
                 pos = self.c.project(matrix, lot.x, lot.z)
                 if not pos:
                     continue
@@ -482,8 +517,10 @@ class Navigator:
         matrix = self.c.camera()
         occupied = [(xx, zz) for _, _, xx, zz, *_ in rows]
         used = []
+        issues = set()
+        samples = 0
         try:
-            for lot in plan.rank(kind, anchor=(x, z)):
+            for lot in self.ranked(plan, kind, anchor=(x, z)):
                 if len(used) >= count or not self.c.ghost():
                     break
                 chosen = lot.x, lot.z
@@ -493,7 +530,12 @@ class Navigator:
                     continue
                 pos = self.c.project(matrix, *chosen)
                 self.guard()
-                if not pos or not preview(self.c, pos, self.c.ghost(), clear):
+                if not pos:
+                    continue
+                if not preview(self.c, pos, self.c.ghost(), clear):
+                    if len(issues) < 3 and samples < 10:
+                        samples += 1
+                        issues.update(self.b.frame().values("SIMPLE_TOOLTIP"))
                     continue
                 ghost = self.g.value(self.c.ghost() + 24)
                 snap = tuple(self.g.value(ghost + j, "f") for j in (256, 264))
@@ -501,7 +543,7 @@ class Navigator:
                     distance(snap, a) < 7 for a in occupied
                 ):
                     continue
-                result = self.b.place(*chosen, clear=clear)
+                result = self.b.place(*chosen, clear=clear, expected=snap)
                 if not result.get("新增"):
                     break
                 used.extend(result["新增"])
@@ -510,7 +552,10 @@ class Navigator:
             if self.c.ghost():
                 self.close()
         if len(used) != count:
-            raise GameError(f"指定区内已安排{len(used)}/{count}座，请检查余料或扩路")
+            raise GameError(
+                f"指定区内已安排{len(used)}/{count}座 {used}，余下可先预览 blueprint {x} {z} {kind} {count - len(used)}。抽样："
+                + " ".join(sorted(issues)[:3])
+            )
 
     def upgrade(self, kind, amount):
         """Use one menu visit to upgrade existing dwellings, cold periphery first."""
@@ -562,6 +607,11 @@ class Navigator:
     def road(self, points):
         self.city()
         pos = [self.c.project(self.c.camera(), x, z) for x, z in points]
+        if not all(pos):
+            pan(
+                self.c, *((a + b) / 2 for a, b in zip(*points, strict=True)), self.guard
+            )
+            pos = [self.c.project(self.c.camera(), x, z) for x, z in points]
         if not all(pos) or hypot(pos[0][0] - pos[1][0], pos[0][1] - pos[1][1]) < 8:
             raise GameError("道路端点不可用")
         self.open("build")
@@ -867,9 +917,10 @@ class Navigator:
         finally:
             self.close()
 
-    def economy(self):
+    def economy(self, detail=False):
         q = self.open("economy")
         result = {}
+        outpost = 0
         try:
             for i, tab in enumerate(("煤", "木", "钢", "食物", "住宿", "医疗")):
                 buttons = sorted(
@@ -896,9 +947,23 @@ class Navigator:
                 ]
                 if main:
                     result[tab] = [clean(n.text) for n in main]
+                if detail and tab == "煤":
+                    from policy import check
+
+                    pending = False
+                    for node in q.texts:
+                        if "EXT_ECONOMY_PANEL" not in node.path():
+                            continue
+                        if node.name == "PLACE_NAME":
+                            check(not pending, "缺少前哨产量")
+                            pending = node.text == "前哨队调度站"
+                        elif pending and node.name == "CUSTOM_COUNT_TEXT":
+                            outpost += int(clean(node.text).replace(",", ""))
+                            pending = False
+                    check(not pending, "缺少前哨产量")
         finally:
             self.close(q)
-        return result
+        return (result, outpost) if detail else result
 
     def heater(self, name, on=True):
         q = self.select(name)

@@ -27,7 +27,17 @@ class Session:
     def call(self, cmd):
         from metrics import record
 
-        if cmd.partition(" ")[0] not in ("act", "turn", "play", "choose"):
+        if cmd.partition(" ")[0] not in (
+            "act",
+            "turn",
+            "play",
+            "choose",
+            "forecast",
+            "blueprint",
+            "construct",
+            "map",
+            "compare",
+        ):
             return self.dispatch(cmd)
         start = time.monotonic()
         try:
@@ -39,6 +49,10 @@ class Session:
         return result
 
     def dispatch(self, cmd):
+        if cmd == "names":
+            from actions import NAMES
+
+            return NAMES
         if cmd == "help":
             return HELP
         if cmd == "ending":
@@ -203,7 +217,7 @@ def main():
         cmd = " ".join(sys.argv[1:]) or "brief"
         if cmd == "mcp":
             session.serve()
-        elif cmd in ("act -", "turn -"):
+        elif cmd in ("act -", "turn -", "forecast -"):
             print(encode(session.call(cmd[:-1] + sys.stdin.read(16385))))
         elif cmd == "help":
             print(HELP)

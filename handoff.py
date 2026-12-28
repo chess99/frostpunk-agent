@@ -224,7 +224,17 @@ def review(state):
                         totals[category] += row["ms"]
                     stats["错误"] += 1
                     command = str(row.get("cmd", "")).split()
-                    if command and command[0] in ("turn", "act", "play", "choose"):
+                    if command and command[0] in (
+                        "turn",
+                        "act",
+                        "play",
+                        "choose",
+                        "map",
+                        "blueprint",
+                        "construct",
+                        "forecast",
+                        "compare",
+                    ):
                         failed[command[0]] += 1
                 stats["事件返回"] += int("事件" in payload)
                 stamp = payload.get("时")
