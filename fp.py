@@ -3,14 +3,18 @@
 import json
 import sys
 import time
-from pathlib import Path
 
-from bridge import HELP, Bridge, changes
-from memory import Game, GameError
+from frostpunk import DATA
+from frostpunk.bridge import HELP, Bridge, changes
+from frostpunk.memory import ClientIssue, Game, GameError, probe
 
 
 def encode(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+
+def failure(exc):
+    return exc.report if isinstance(exc, ClientIssue) else {"error": str(exc)}
 
 
 class Session:
@@ -25,7 +29,7 @@ class Session:
         self.bridge = None
 
     def call(self, cmd):
-        from metrics import record
+        from frostpunk.metrics import record
 
         if cmd.partition(" ")[0] not in (
             "act",
@@ -43,20 +47,24 @@ class Session:
         try:
             result = self.dispatch(cmd)
         except (OSError, GameError, ValueError, ArithmeticError) as exc:
-            record(cmd, start, encode({"error": str(exc)}))
+            record(cmd, start, encode(failure(exc)))
             raise
         record(cmd, start, encode(result))
         return result
 
     def dispatch(self, cmd):
         if cmd == "names":
-            from actions import NAMES
+            from frostpunk.actions import NAMES
 
             return NAMES
         if cmd == "help":
             return HELP
+        parts = cmd.split(maxsplit=1)
+        if parts and parts[0] == "probe":
+            self.close()
+            return probe(parts[1].strip() if len(parts) == 2 else "")
         if cmd == "ending":
-            from ending import collect
+            from frostpunk.ending import collect
 
             game = Game()
             try:
@@ -64,11 +72,18 @@ class Session:
             finally:
                 game.close()
         if not self.bridge:
-            self.game = Game()
-            self.bridge = Bridge(self.game)
-        from turn import exclusive
+            try:
+                self.game = Game()
+                self.bridge = Bridge(self.game)
+            except ClientIssue as exc:
+                self.close()
+                # A bare turn reports readiness. Never acknowledge an unexecuted action.
+                if cmd.strip() == "turn":
+                    return exc.report
+                raise
+        from frostpunk.turn import exclusive
 
-        if cmd.split()[:1] and cmd.split()[0] in (
+        if parts and parts[0] in (
             "brief",
             "events",
             "delta",
@@ -92,10 +107,10 @@ class Session:
                         not self.game.system(4)
                         or self.game.system(4) != self.bridge.city.time
                     )
-                    and cmd.strip()
-                    and cmd.split()[0] in ("run", "turn", "play", "choose", "act")
+                    and parts
+                    and parts[0] in ("run", "turn", "play", "choose", "act")
                 ):
-                    from ending import collect
+                    from frostpunk.ending import collect
 
                     summary = collect(self.game)
                     if summary:
@@ -108,7 +123,7 @@ class Session:
             return self.call(cmd)
         now = self.call("brief")
         game = self.game
-        cache = Path(__file__).resolve().parent / ".local" / "last.json"
+        cache = DATA / "last.json"
         key = f"{game.pid}:{self.bridge.city.time}"
         prior = {}
         try:
@@ -184,7 +199,9 @@ class Session:
                     value = encode(self.call(args["cmd"]))
                     failed = False
                 except (OSError, GameError, ValueError, ArithmeticError) as exc:
-                    value = str(exc)
+                    value = (
+                        encode(exc.report) if isinstance(exc, ClientIssue) else str(exc)
+                    )
                     failed = True
                     self.close()
                 out["result"] = {
@@ -224,7 +241,7 @@ def main():
         else:
             print(encode(session.cli(cmd)))
     except (OSError, GameError, ValueError) as exc:
-        print(encode({"error": str(exc)}))
+        print(encode(failure(exc)))
         return 1
     finally:
         session.close()

@@ -1,5 +1,19 @@
 .local/
+.codex/
+.env
+.env.*
+!.env.example
 __pycache__/
+.ruff_cache/
 .venv/
 *.save*
 *.pyc
+
+# 本地录制、导出与投稿
+*.mkv
+*.mp4
+*.wav
+*.m4a
+*.ffconcat
+*.log
+campaigns/*/bilibili.txt

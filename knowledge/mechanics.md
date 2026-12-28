@@ -1,6 +1,6 @@
 # 机制与证据
 
-下列实测来自 Steam 20303936 中文《新家》，对应[首局](../NEW_HOME.md)和[第二局](../campaigns/new-home-002/summary.md)。其他剧情先核验同类系统。
+下列实测来自 Steam 20303936 中文《新家》，对应[首局](../campaigns/new-home-001/report.md)和[第二局](../campaigns/new-home-002/summary.md)。其他剧情先核验同类系统。
 
 ## 仓容与前哨卸货
 
