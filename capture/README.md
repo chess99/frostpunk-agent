@@ -23,7 +23,7 @@
 - 默认在启动前用合成帧试编码。如 AV1 不可用，会尝试 H.264 NVENC。剪辑软件需要 H.264 时加 `--codec h264`。需要更流畅的游戏画面时加 `--fps 60`，AV1 目标为 8 Mbps。可用 `--seconds 10` 定时停止，用 `--segment 300` 改为每 5 分钟分段。
 - `python rec.py doctor` 列出窗口、PID、尺寸和可用磁盘。首次运行在 `.local/record-tools` 编译音频采集器。多个候选时根据实际窗口指定 `--game-hwnd 数字` 或 `--codex-hwnd 数字`，身份不明确时不要猜。仅允许 Frostpunk.exe 与 Codex.exe / ChatGPT.exe。找不到窗口时检查桌面会话、进程查询权限和游戏窗口模式。采集失败不会改录桌面或系统混音。
 - `free_GiB` 是剩余空间，`encoded` 是各视频轨已编码秒数，`stale` 列出落后超过 8 秒的轨道。结束时 `tail_ms` 为各轨与公共时间轴的尾差，`bytes` 为三轨总字节数。`check` 复查容器、段号、清单和总时长。实际画面、文字和音量仍需抽查，诊断信息见目录内的 `.log`。
-- 已验证环境为 Windows 11 x64、Python 3.13、系统 .NET Framework 4.x 编译器、FFmpeg 8.1.2（gfxcapture、av1_nvenc、h264_nvenc）、RTX 4060 Ti。已做本地双窗口、停帧、分段、手动与定时停止、跨段预览测试。整局连续长录和其他 GPU 尚未验证。
+- 已验证环境为 Windows 11 x64、Python 3.13、系统 .NET Framework 4.x 编译器、FFmpeg 8.1.2（gfxcapture、av1_nvenc、h264_nvenc）、RTX 4060 Ti。[《新家》第二局](../campaigns/new-home-002/summary.md)从主菜单连续录到结算，时长 2 小时 34 分 22 秒，三路各 11 段，校验通过，尾差 5 毫秒。其他 GPU 尚未验证。
 
 ## 独立剪辑
 
@@ -31,6 +31,14 @@
 
 - `game.ffconcat`、`codex.ffconcat`、`audio.ffconcat` 为各轨 FFmpeg 清单，收尾时写入精确时长以支持跨段定位。`session.json` 包含窗口参数、时间基准、分段信息和退出码。
 - `events.jsonl` 记录录制期间新增的游戏命令、决策和标记。命令时间对应调用区间，无法确定每个点击的时刻。`markers.srt` 是可独立编辑的字幕，未标记时为空。两路视频均保留干净画面。
+
+需要整轨时，在已通过检查的录制目录内执行下列命令。视频和 AAC 音频均直接封装。音频保留原时间戳，避免把首包的 1,024 个预填充采样计入有效时长。该示例适用于本版 M4A 录音。
+
+```powershell
+ffmpeg -n -f concat -safe 0 -i game.ffconcat -c copy -movflags +faststart game.mp4
+ffmpeg -n -f concat -safe 0 -i codex.ffconcat -c copy -movflags +faststart codex.mp4
+ffmpeg -n -copyts -f concat -safe 0 -i audio.ffconcat -c copy -movflags +faststart game-audio.m4a
+```
 
 可选的画中画预览使用 H.264 和 AAC。省略 `--crop` 时显示完整 Codex 窗口。截取局部时按实际布局传入左、上、宽、高，输出文件不能重名。
 
