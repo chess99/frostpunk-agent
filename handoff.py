@@ -273,11 +273,20 @@ def main(argv=None):
             return finish(state, args)
         if args.action == "checkpoint":
             state["checkpoint"] = args.text
+        new_note = None
         if args.action == "note":
             note = {field: getattr(args, field) for field in FIELDS}
             if note not in state["notes"]:
                 state["notes"].append(note)
+                new_note = note
         save_active(state)
+        if new_note and (ROOT / ".local/recordings/current.json").is_file():
+            try:
+                import rec
+
+                rec.mark_decision(state["id"], new_note)
+            except (ImportError, OSError, KeyError, TypeError, ValueError):
+                return f"已记录 {args.run}，录制标记写入失败"
         return "已记录 " + state["id"]
     except (OSError, ValueError, KeyError, TypeError) as exc:
         parser.error(str(exc))

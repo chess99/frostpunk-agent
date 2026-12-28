@@ -12,7 +12,7 @@ Windows 单机《冰汽时代》一代的本地控制器。64 位 Python 3.12+�
 
 ## 可选录制
 
-用户要求录制时，按[双窗口录制说明](capture/README.md)操作。在主菜单执行 `python rec.py doctor` 和 `python rec.py start`。游戏、Codex 可见窗口、游戏声音分开保存。结算后执行 `python rec.py stop` 和 `python rec.py check`。未要求录制时不用启动。
+用户要求全程录制时，在主菜单用 `python rec.py start` 启动，确认状态为 recording 后再开局。游戏画面、Codex 窗口和游戏声音独立保存。战役笔记自动生成带时间的决策标记。结算后执行 `python rec.py stop` 和 `python rec.py check`。详见[双窗口录制与剪辑](capture/README.md)。
 
 ## 决策循环
 

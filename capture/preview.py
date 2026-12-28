@@ -33,7 +33,7 @@ def main():
         ".mp4"
     ):
         p.error("请使用新的 MP4 文件名")
-    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-n"]
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-xerror", "-n"]
     for name in ("game", "codex", "audio"):
         cmd += [
             "-ss",
@@ -61,14 +61,18 @@ def main():
         str(args.seconds),
         "-c:v",
         "h264_nvenc",
-        "-cq",
-        "19",
+        "-preset",
+        "p5",
+        "-rc",
+        "vbr",
         "-b:v",
-        "10M",
+        "8M",
+        "-maxrate",
+        "12M",
         "-c:a",
         "aac",
         "-b:a",
-        "192k",
+        "160k",
         "-movflags",
         "+faststart",
         args.output,

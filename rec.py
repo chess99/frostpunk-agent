@@ -15,13 +15,15 @@ from ctypes import wintypes as W
 from datetime import datetime, timezone
 from pathlib import Path
 
+from capture.encoding import audio_options, choose_codec, game_size, video_options
+
 ROOT = Path(__file__).resolve().parent
 BASE = ROOT / ".local" / "recordings"
 CURRENT = BASE / "current.json"
 LOG = ROOT / ".local" / "calls.jsonl"
 HIDDEN = getattr(sp, "CREATE_NO_WINDOW", 0)
 APPS = {"game": {"frostpunk.exe"}, "codex": {"codex.exe", "chatgpt.exe"}}
-TRACKS = {"game": "mkv", "codex": "mkv", "audio": "wav"}
+TRACKS = {"game": "mkv", "codex": "mkv", "audio": "m4a"}
 
 
 def write(path, data):
@@ -175,16 +177,8 @@ def window_source(target, fps):
     )
 
 
-def video_args(target, epoch, folder, seconds, segment, fps):
+def video_args(target, folder, segment, fps, codec):
     name = target["track"]
-    # WGC uses relative QPC timestamps per source. Establish a common zero at
-    # first capture, then preserve QPC deltas rather than frame-counting.
-    graph = (
-        f"{window_source(target, fps)},settb=AVTB,"
-        f"setpts=PTS-STARTPTS+(RTCSTART/1000000-{epoch:.6f})/TB,"
-        f"fps={fps}:start_time=0[v]"
-    )
-    rate = "18M" if name == "game" else "4M"
     cmd = [
         "ffmpeg",
         "-hide_banner",
@@ -195,46 +189,21 @@ def video_args(target, epoch, folder, seconds, segment, fps):
         "0.5",
         "-progress",
         str(folder / (name + ".progress")),
-        "-filter_complex",
-        graph,
-        "-map",
-        "[v]",
+        "-f",
+        "rawvideo",
+        "-pixel_format",
+        "nv12",
+        "-video_size",
+        f"{target['width']}x{target['height']}",
+        "-framerate",
+        str(fps),
+        "-i",
+        "pipe:0",
         "-an",
-        "-c:v",
-        "h264_nvenc",
-        "-preset",
-        "p4",
-        "-rc",
-        "vbr",
-        "-cq",
-        "19",
-        "-b:v",
-        rate,
-        "-maxrate",
-        "36M" if name == "game" else "8M",
-        "-bf",
-        "0",
-        "-g",
-        str(2 * fps),
+        *video_options(name, fps, codec),
         "-force_key_frames",
         f"expr:gte(t,n_forced*{segment})",
     ]
-    if name == "codex" or not seconds:
-        i = cmd.index("-filter_complex")
-        cmd[i : i + 4] = [
-            "-f",
-            "rawvideo",
-            "-pixel_format",
-            "nv12",
-            "-video_size",
-            f"{target['width']}x{target['height']}",
-            "-framerate",
-            str(fps),
-            "-i",
-            "pipe:0",
-        ]
-    elif seconds:
-        cmd += ["-t", str(seconds)]
     return cmd + parts(folder, name, segment)
 
 
@@ -359,22 +328,17 @@ class WindowClock:
         self.writer.join(3)
 
 
-def shutdown(children, end, clocks, timed_done):
+def shutdown(children, end, clocks):
     for clock in clocks.values():
         clock.finish = end
-    for name, p in children.items():
-        if (
-            name == "audio"
-            or name in clocks
-            or (name == "game" and timed_done)
-            or p.poll() is not None
-        ):
-            continue
+    loopback = children.get("loopback")
+    if loopback and loopback.poll() is None:
         with suppress(OSError, ValueError):
-            p.stdin.write(
-                (str(end // 100) + "\n").encode() if name == "loopback" else b"q\n"
-            )
-            p.stdin.close()
+            loopback.stdin.write(f"{end // 100}\n".encode())
+            loopback.stdin.close()
+    for name in ("game", "codex"):
+        if name in children and name not in clocks:
+            children[name].stdin.close()
     for clock in clocks.values():
         with suppress(OSError, sp.TimeoutExpired):
             clock.close(end)
@@ -432,6 +396,7 @@ def probe(path):
     meta = json.loads(result.stdout)
     return {
         "file": path.name,
+        "bytes": path.stat().st_size,
         "seconds": float(meta["format"]["duration"]),
         **meta["streams"][0],
     }
@@ -440,15 +405,34 @@ def probe(path):
 def inspect(folder):
     result = {}
     for track, ext in TRACKS.items():
+        if track == "audio" and (folder / "audio-0000.wav").exists():
+            ext = "wav"  # Older recordings
         files = [probe(path) for path in sorted(folder.glob(track + "-*." + ext))]
         if not files:
             raise ValueError(f"{track} 无可读片段")
+        for index, item in enumerate(files):
+            if item["file"] != f"{track}-{index:04d}.{ext}" or item["seconds"] <= 0:
+                raise ValueError(f"{track} 分段缺失或无效，检查第 {index} 段")
         result[track] = {
             "count": len(files),
             "duration": round(sum(v["seconds"] for v in files), 4),
+            "bytes": sum(v["bytes"] for v in files),
             "files": files,
         }
     return result
+
+
+def write_playlists(folder, media):
+    # The concat demuxer can only seek reliably when every duration is known.
+    for track, info in media.items():
+        entries = "".join(
+            f"file {item['file']}\nduration {item['seconds']:.6f}\n"
+            for item in info["files"]
+        )
+        path = folder / f"{track}.ffconcat"
+        temp = path.with_suffix(".tmp")
+        temp.write_text("ffconcat version 1.0\n" + entries, encoding="ascii")
+        temp.replace(path)
 
 
 def trim_tail(folder, media, ms):
@@ -493,11 +477,39 @@ def trim_tail(folder, media, ms):
             info["duration"] - last["seconds"] + short["seconds"], 4
         )
         last["seconds"] = short["seconds"]
+        info["bytes"] += short["bytes"] - last["bytes"]
+        last["bytes"] = short["bytes"]
 
 
 def cue(ms):
     s, milli = divmod(ms, 1000)
     return f"{s // 3600:02}:{s // 60 % 60:02}:{s % 60:02},{milli:03}"
+
+
+def mark(folder, state, text, **fields):
+    stamp = time.perf_counter_ns()
+    marker = {
+        "type": "mark",
+        "ms": max(0, round((stamp - state["qpc_ns"]) / 1e6)),
+        "text": text,
+        **fields,
+    }
+    write(folder / f"mark-{stamp}.json", marker)
+    return marker
+
+
+def mark_decision(run, note):
+    """Mirror a new, explicitly authored campaign note during a live session."""
+    folder, state = current()
+    if state["status"] == "recording" and time.time() - state["heartbeat"] <= 10:
+        mark(
+            folder,
+            state,
+            f"{note['阶段']} · {note['选择']}",
+            type="decision",
+            run=run,
+            reason=note["依据"],
+        )
 
 
 def timeline(folder, state):
@@ -533,7 +545,14 @@ def timeline(folder, state):
                     entries.append(item)
                 except (TypeError, KeyError, ValueError):
                     continue
-    marks = sorted((read(p) for p in folder.glob("mark-*.json")), key=lambda x: x["ms"])
+    marks = sorted(
+        (
+            m
+            for m in map(read, folder.glob("mark-*.json"))
+            if 0 <= m["ms"] < state["duration_ms"]
+        ),
+        key=lambda x: x["ms"],
+    )
     entries.extend(marks)
     entries.sort(key=lambda e: e["ms"])
     (folder / "events.jsonl").write_text(
@@ -579,6 +598,8 @@ def capture(args, folder):
     targets = [select(found, t, getattr(args, t + "_hwnd")) for t in ("game", "codex")]
     if shutil.disk_usage(folder).free < 2 * 1024**3:
         raise ValueError("可用空间不足 2 GiB")
+    targets[0] = game_size(targets[0])
+    codec = choose_codec(args.codec, args.fps, targets)
     origin = time.perf_counter_ns() + 2_000_000_000
     epoch = time.time() + (origin - time.perf_counter_ns()) / 1e9
     end = origin + args.seconds * 10**9 if args.seconds else None
@@ -587,6 +608,8 @@ def capture(args, folder):
         "epoch": epoch,
         "qpc_ns": origin,
         "targets": targets,
+        "game_codec": codec,
+        "game_fps": args.fps,
         "segment": args.segment,
         "status": "starting",
         "offset": LOG.stat().st_size if LOG.exists() else 0,
@@ -622,10 +645,7 @@ def capture(args, folder):
                     "2",
                     "-i",
                     "pipe:0",
-                    "-af",
-                    "asetnsamples=n=1920:p=0",
-                    "-c:a",
-                    "pcm_s16le",
+                    *audio_options(),
                 ]
                 + parts(folder, "audio", args.segment),
                 stdin=pipe,
@@ -636,12 +656,11 @@ def capture(args, folder):
                     stack,
                     folder,
                     t["track"],
-                    video_args(t, epoch, folder, args.seconds, args.segment, fps),
+                    video_args(t, folder, args.segment, fps, codec),
                 )
-                if t["track"] == "codex" or not args.seconds:
-                    clocks[t["track"]] = WindowClock(
-                        stack, folder, t, children[t["track"]], origin, end, fps
-                    )
+                clocks[t["track"]] = WindowClock(
+                    stack, folder, t, children[t["track"]], origin, end, fps
+                )
             tick = 0
             while True:
                 now = time.perf_counter_ns()
@@ -665,7 +684,9 @@ def capture(args, folder):
                     raise RuntimeError("目标窗口已关闭、最小化或被替换")
                 if now >= tick:
                     tick = now + 500_000_000
-                    if shutil.disk_usage(folder).free < 1024**3:
+                    free = shutil.disk_usage(folder).free
+                    state["free_GiB"] = round(free / 1024**3, 1)
+                    if free < 1024**3:
                         raise RuntimeError("剩余空间低于 1 GiB")
                     times = {t: progress(folder, t) for t in ("game", "codex")}
                     state["updates"] = {
@@ -690,7 +711,9 @@ def capture(args, folder):
                 status="finalizing", duration_ms=max(0, round((finish - origin) / 1e6))
             )
             state["updates"] = {name: clock.updates for name, clock in clocks.items()}
-            shutdown(children, finish, clocks, state.get("reason") == "duration")
+            with suppress(OSError):
+                publish(folder, state)
+            shutdown(children, finish, clocks)
     state["codes"] = {name: p.returncode for name, p in children.items()}
     try:
         publish(folder, state)
@@ -698,6 +721,8 @@ def capture(args, folder):
         state["media"] = inspect(folder)
         if not failure:
             trim_tail(folder, state["media"], state["duration_ms"])
+            write_playlists(folder, state["media"])
+        state["bytes"] = sum(meta["bytes"] for meta in state["media"].values())
         state["tail_ms"] = {
             name: round(meta["duration"] * 1000 - state["duration_ms"])
             for name, meta in state["media"].items()
@@ -722,6 +747,10 @@ def summary(folder, state):
             k: state[k]
             for k in (
                 "status",
+                "game_codec",
+                "game_fps",
+                "free_GiB",
+                "bytes",
                 "seconds",
                 "duration_ms",
                 "encoded",
@@ -769,6 +798,8 @@ def command(args):
                 folder.name,
                 "--fps",
                 str(args.fps),
+                "--codec",
+                args.codec,
                 "--seconds",
                 str(args.seconds),
                 "--segment",
@@ -788,7 +819,7 @@ def command(args):
             for _ in range(240):
                 if (folder / "session.json").exists():
                     state = read(folder / "session.json")
-                    if state["status"] != "starting":
+                    if state["status"] in ("recording", "done", "failed"):
                         return summary(folder, state)
                 if worker.poll() != None:
                     raise RuntimeError(tail(folder / "worker.log"))
@@ -811,7 +842,19 @@ def command(args):
             return capture(args, folder)
     folder, state = current()
     if args.action == "check":
-        return inspect(folder)
+        if state["status"] != "done":
+            raise ValueError(state.get("error", "请等待录制成功结束"))
+        media = inspect(folder)
+        for track, info in media.items():
+            listed = (
+                (folder / f"{track}.ffconcat").read_text(encoding="utf8").splitlines()
+            )
+            names = [line[5:] for line in listed if line.startswith("file ")]
+            if names != [item["file"] for item in info["files"]]:
+                raise ValueError(f"{track} 分段与清单不符")
+            if abs(info["duration"] * 1000 - state["duration_ms"]) > 350:
+                raise ValueError(f"{track} 时长与录制时间不符")
+        return media
     if args.action == "status":
         result = summary(folder, state)
         if (
@@ -826,14 +869,7 @@ def command(args):
     ):
         raise ValueError("当前没有活跃录制")
     if args.action == "mark":
-        stamp = time.perf_counter_ns()
-        marker = {
-            "type": "mark",
-            "ms": max(0, round((stamp - state["qpc_ns"]) / 1e6)),
-            "text": args.text,
-        }
-        write(folder / f"mark-{stamp}.json", marker)
-        return marker
+        return mark(folder, state, args.text)
     (folder / "stop").touch()
     for _ in range(300):
         state = read(folder / "session.json")
@@ -843,13 +879,20 @@ def command(args):
     raise RuntimeError("文件仍在收尾，请用 status 查询")
 
 
-def main():
-    sys.stdout.reconfigure(encoding="utf8")
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Frostpunk + Codex 本地双窗口录制")
     sub = parser.add_subparsers(dest="action", required=True)
     for action in ("record", "start"):
         p = sub.add_parser(action)
-        p.add_argument("--fps", type=int, choices=(30, 60), default=60)
+        p.add_argument(
+            "--fps", type=int, choices=(30, 60), default=30, help="游戏帧率，默认 30"
+        )
+        p.add_argument(
+            "--codec",
+            choices=("auto", "av1", "h264"),
+            default="auto",
+            help="游戏编码，默认优先 AV1，显卡不支持时使用 H.264",
+        )
         p.add_argument("--seconds", type=int, default=0)
         p.add_argument("--segment", type=int, default=900)
         p.add_argument("--game-hwnd", type=int)
@@ -858,9 +901,15 @@ def main():
     for action in ("doctor", "status", "stop", "check"):
         sub.add_parser(action)
     sub.add_parser("mark").add_argument("text")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.action in ("record", "start") and (args.seconds < 0 or args.segment < 2):
         parser.error("时长不能为负，分段至少 2 秒")
+    return args
+
+
+def main():
+    sys.stdout.reconfigure(encoding="utf8")
+    args = parse_args()
     try:
         result = command(args)
         print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
