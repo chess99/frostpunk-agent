@@ -303,8 +303,9 @@ class Bridge:
         args = cmd.split()
         if args and args[0] == "play":
             from campaign import schedule
+            from turn import Turn
 
-            return schedule(self, cmd.strip()[4:].strip())
+            return schedule(self, cmd.strip()[4:].strip(), Turn(self))
         if args and args[0] in ("turn", "act"):
             from turn import Turn
 
@@ -496,7 +497,12 @@ class Bridge:
                     if self.frame().find(target).ptr != n.ptr:
                         raise GameError("事件已改变")
 
+                from metrics import record_choice
+                from turn import event
+
+                decision = event(p)
                 click(self.game, n.center(), guard=same_event, settle=0.035)
+                record_choice(target, decision)
                 until = time.monotonic() + 1.8
                 while monitor.guard() and time.monotonic() < until:
                     time.sleep(0.04)

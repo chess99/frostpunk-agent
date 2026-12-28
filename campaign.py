@@ -67,11 +67,15 @@ def report(bridge):
     }
 
 
-def advance(bridge, hours, until="", speed=3):
+def advance(bridge, hours, until="", speed=3, *, original_routes=None):
     """Advance at most hours. Handle informational close buttons, never a dilemma."""
     city = bridge.city
     sensor = Signals(city)
     start = sensor.sample()
+    if original_routes is not None:
+        from dataclasses import replace
+
+        start = replace(start, routes=original_routes)
     target = start.hour + hours
     limit = time.monotonic() + min(900, 30 + hours * 26)
 
@@ -103,6 +107,9 @@ def advance(bridge, hours, until="", speed=3):
             return fulfilled(snap)
         if not city.paused():
             raise GameError("请先暂停")
+        from actions import Navigator
+
+        Navigator(bridge, sensor).city()
         bridge.start(speed, sensor)
         last_change = time.monotonic()
 
@@ -136,7 +143,7 @@ def advance(bridge, hours, until="", speed=3):
     return False
 
 
-def schedule(bridge, text):
+def validate_steps(text):
     steps = [part.strip() for part in text.split(";") if part.strip()]
     if len(steps) > 40:
         raise GameError("最多 40 步")
@@ -154,21 +161,92 @@ def schedule(bridge, text):
             if op.startswith("{"):
                 raise GameError("策略 JSON 用 turn 提交")
             parse(step)
+    return steps
+
+
+def schedule(bridge, text, plan=None):
+    """Only an explicit go can consume a checkpoint. Never replay ambiguous actions."""
+    waiting = None
+    if plan:
+        plan.file = plan.file.with_name("play.json")
+    if text == "go":
+        saved = plan.load(plan.m.sample(), strict=True)
+        if not saved.get("steps"):
+            raise GameError("没有可恢复的顺序计划")
+        steps = validate_steps(";".join(saved["steps"]))
+        waiting = saved.get("waiting")
+    else:
+        steps = validate_steps(text)
+        if plan and steps:
+            routes = list(plan.m.sample().routes)
+            for i, step in enumerate(steps):
+                fields = step.split()
+                if fields[0] in ("send", "explore", "route") and fields[1].isdigit():
+                    if int(fields[1]) > len(routes):
+                        raise GameError("请用已存在的队伍或分步组队")
+                    fields[1] = routes[int(fields[1]) - 1]
+                    steps[i] = " ".join(fields)
+    if not steps:
+        return report(bridge)
+    if plan:
+        plan.state = {"steps": []}
+        plan.save(executing=True)
+
+    def stop(packet, remaining, wait=None):
+        if plan:
+            plan.state = {"steps": remaining, "waiting": wait}
+            plan.save()
+            if remaining:
+                packet["接续"] = "play go"
+        return packet
+
     for index, step in enumerate(steps):
         op, *args = step.split()
+        if plan:
+            q = bridge.frame()
+            if q.mode in ("event", "dialog") and op != "choose":
+                return stop(report(bridge), steps[index:], waiting)
+            if op == "wait" and q.mode != "city":
+                plan.nav.city()
         if op == "wait":
-            if not advance(bridge, float(args[0]), args[1] if len(args) > 1 else ""):
+            duration = float(args[0])
+            condition = args[1] if len(args) > 1 else ""
+            if plan:
+                now = plan.m.sample()
+                if waiting is None:
+                    waiting = {"end": now.hour + duration, "routes": now.routes}
+                duration = max(0, min(duration, waiting["end"] - now.hour))
+            if not advance(
+                bridge,
+                duration,
+                condition,
+                original_routes=waiting["routes"] if waiting else None,
+            ):
                 packet = report(bridge)
                 packet["中断于"] = step
                 if index + 1 < len(steps):
                     packet["未执行"] = steps[index + 1 :]
-                return packet
+                if (
+                    plan
+                    and plan.m.sample().hour >= waiting["end"]
+                    and condition
+                    and "事件" not in packet
+                ):
+                    # At the deadline the condition may have fired together with a modal.
+                    packet["条件超时"] = condition
+                    return stop(packet, [])
+                return stop(packet, steps[index:], waiting)
+            waiting = None
         elif step == "back":
             bridge.execute("back")
         else:
             result = bridge.execute("act " + step)
             if result:
-                return result
+                if "事件" in result and op not in ("choose", "explore", "petition"):
+                    result["需核实"] = step
+                    result["未执行"] = steps[index + 1 :]
+                    return stop(result, [])
+                return stop(result, steps[index + 1 :])
             if bridge.frame().mode in ("event", "dialog"):
-                break
-    return report(bridge)
+                return stop(report(bridge), steps[index + 1 :])
+    return stop(report(bridge), [])

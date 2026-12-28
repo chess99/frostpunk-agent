@@ -25,6 +25,30 @@ ALIASES = {
     "假肢": "义肢",
     "私酿酒": "私酿威士忌酒",
 }
+NAMES = {
+    "建筑": {
+        "空中猎人": "空中猎人小屋",
+        "猎人飞艇": "空中猎人小屋",
+        "医疗站": "救护站",
+        "工作坊": "工作站",
+        "猎人屋": "猎人小屋",
+    },
+    "法律": {
+        "邻里守望": "邻里守望组织",
+        "晨会": "晨间集会",
+        "私酿酒": "私酿威士忌酒",
+        "薄汤": "汤",
+    },
+    "技能": {"巡逻": "巡逻队"},
+    "科技": {"灯塔：瞭望镜": "灯塔：立体镜片"},
+    "地点": {"冰隙": "冰窟", "雪洞": "雪穴", "深坑": "深谷"},
+}
+
+
+def resolve(kind, value):
+    return NAMES[kind].get(value, value)
+
+
 LAW_GRID = {
     "决斗场": "-5,-2",
     "酒馆": "-8,-1",
@@ -128,8 +152,20 @@ class Navigator:
 
     def city(self):
         q = self.b.frame()
-        if q.mode != "city" or self.street_mode():
-            raise GameError("需要返回城市主界面")
+        if q.mode != "city":
+            if not self.c.paused() or q.mode not in (
+                "site",
+                "world",
+                "building",
+                "build",
+                "tech",
+                "economy",
+                "law",
+            ):
+                raise GameError("无法自动返回城市，当前界面：" + q.mode)
+            q = self.close(q)
+        if q.mode != "city" or self.street_mode() or self.c.ghost():
+            raise GameError("请先结束放置或处理事件")
         self.guard()
         return q
 
@@ -170,6 +206,7 @@ class Navigator:
         return self.wait(lambda f: f.mode == expected and bool(f.choices()), 0.51)
 
     def tech(self, target, commit=True):
+        target = resolve("科技", target)
         if commit and self.c.research() != "空闲":
             raise GameError("研究进行中")
         from research import catalog
@@ -230,6 +267,7 @@ class Navigator:
         return "".join(q.labels.get(n.ptr, []))
 
     def law(self, target, commit=True, opened=None):
+        target = resolve("法律", target)
         if commit and self.signals.sample().cooldown:
             raise GameError("法典冷却中")
         # For entries outside the Chinese alias set, accept e.g. Shrine=神龛.
@@ -245,6 +283,9 @@ class Navigator:
             "野外厨房": "Field Kitchens",
             "治疗室": "House of Healing",
             "巡逻": "Patrol",
+            "邻里守望组织": "Neighborhood watch",
+            "晨间集会": "Morning gathering",
+            "警卫站": "Guardpost unlock",
             "监狱": "Prison",
         }.get(target, target)
         cat = "调整"
@@ -565,11 +606,20 @@ class Navigator:
         pos = self.c.project(self.c.camera(), x, z, y)
         if not pos:
             raise GameError("建筑被遮挡")
-        for dy in (0, 0, -10, 9, -20):
+        for dx, dy in (
+            (0, 0),
+            (0, -10),
+            (0, 9),
+            (-10, 0),
+            (10, 0),
+            (0, -20),
+            (-14, 9),
+            (14, 9),
+        ):
             pos = self.c.project(self.c.camera(), x, z, y)
             if not pos:
                 break
-            xy = (pos[0], pos[1] + dy)
+            xy = (pos[0] + dx, pos[1] + dy)
             click(self.g, xy, True, settle=0.05)
 
             def check():
@@ -589,6 +639,13 @@ class Navigator:
                 if q.mode == "building" and self.c.selected() == obj:
                     return q
                 if q.mode == "city" and self.c.selected() == 0:
+                    continue
+                if (
+                    q.mode == "building"
+                    and self.c.paused()
+                    and not self.signals.guard()
+                ):
+                    self.close(q)
                     continue
                 raise GameError("未选中指定建筑，已停止")
         raise GameError("目标建筑被遮挡")
@@ -721,6 +778,7 @@ class Navigator:
         raise GameError("工厂尚不能生产" + item)
 
     def ability(self, name, label=None):
+        label = resolve("技能", label)
         q = self.select(name)
         options = {}
         for item in q.buttons:
@@ -949,6 +1007,19 @@ class Navigator:
 
     def deploy(self, identity, target):
         q, button = self.team_site(identity)
+        labels = {
+            v
+            for n in q.nodes
+            if "/SITE_SELECTOR/" in n.path()
+            for v in q.labels.get(n.ptr, [])
+        }
+        alias = resolve("地点", target)
+        if alias != target and alias in labels:
+            if target in labels:
+                raise GameError(
+                    "地图同时存在两个地点，请核对：" + target + "、" + alias
+                )
+            target = alias
         q = self.locate(q, target, button)
         dest = q.find(target)
         if not any(s in dest.path() for s in ("/SITE_SELECTOR/", "/CITY_SELECTOR/")):

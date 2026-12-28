@@ -509,6 +509,8 @@ def mark_decision(run, note):
             type="decision",
             run=run,
             reason=note["依据"],
+            situation=note["局势"],
+            outcome=note["结果"],
         )
 
 
@@ -542,6 +544,13 @@ def timeline(folder, state):
                             item["error"] = True
                         if data.get("事件"):
                             item["event"] = str(data["事件"])[:220]
+                        if row["cmd"].startswith("choice ") and data.get("点击"):
+                            item.update(
+                                type="choice",
+                                choice=data["点击"],
+                                options=data["选项"],
+                                unavailable=data.get("不可用", []),
+                            )
                     entries.append(item)
                 except (TypeError, KeyError, ValueError):
                     continue
@@ -569,6 +578,9 @@ def timeline(folder, state):
         if end > m["ms"]:
             subs.append(f"{i + 1}\n{cue(m['ms'])} --> {cue(end)}\n{m['text']}\n\n")
     (folder / "markers.srt").write_text("".join(subs), encoding="utf8")
+    from capture.decisions import export
+
+    export(folder, entries, state["duration_ms"])
 
 
 @contextmanager

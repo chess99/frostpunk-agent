@@ -27,9 +27,7 @@ class Session:
     def call(self, cmd):
         from metrics import record
 
-        if cmd not in ("turn", "play") and not cmd.startswith(
-            ("act ", "turn ", "play ")
-        ):
+        if cmd.partition(" ")[0] not in ("act", "turn", "play", "choose"):
             return self.dispatch(cmd)
         start = time.monotonic()
         try:
@@ -76,7 +74,10 @@ class Session:
                 return self.bridge.execute(cmd)
             except GameError:
                 if (
-                    not self.game.system(4)
+                    (
+                        not self.game.system(4)
+                        or self.game.system(4) != self.bridge.city.time
+                    )
                     and cmd.strip()
                     and cmd.split()[0] in ("run", "turn", "play", "choose", "act")
                 ):

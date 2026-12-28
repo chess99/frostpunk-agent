@@ -5,7 +5,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from actions import ALIASES, LAW_GRID, Navigator, wait_for
+from actions import ALIASES, LAW_GRID, Navigator, resolve, wait_for
 from memory import GameError
 from placement import pan
 from policy import Decisions, check, parse
@@ -235,6 +235,8 @@ class Turn:
     def perform(self, job, s):
         nav = self.nav
         op, *args = job
+        if op in ("district", "site", "build", "lots"):
+            args[0] = resolve("建筑", args[0])
         name = " ".join(args)
         target = ALIASES.get(name, name)
         if op == "lots":
@@ -365,6 +367,10 @@ class Turn:
                 result["计划"] = previous["jobs"]
             if q.mode != "city":
                 result["界面"] = q.mode
+            self.file = DATA / "play.json"
+            saved = self.load(initial)
+            if saved.get("steps"):
+                result["顺序计划"] = saved["steps"]
             return result
         resume = cmd == "go"
         old = self.load(initial, resume) if advance else {}
@@ -409,6 +415,14 @@ class Turn:
         decisions = Decisions(self.opts, self.state["memory"])
         if not initial.paused and not initial.modal:
             raise GameError("请先 pause")
+        if (
+            initial.paused
+            and q.mode
+            in ("tech", "economy", "world", "site", "building", "build", "law")
+            and not (q.mode == "law" and self.jobs and self.jobs[0][0] == "law")
+        ):
+            self.nav.city()
+            initial = self.m.sample()
         if initial.modal and q.mode not in ("event", "dialog", "law"):
             raise GameError("请先退出菜单")
         if advance:

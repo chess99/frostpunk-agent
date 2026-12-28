@@ -91,6 +91,8 @@ def brief(name):
         if summary.is_file():
             head = summary.read_text(encoding="utf-8").split("\n## ", 1)[0].strip()
             parts.extend((head[:460], f"详见 campaigns/{folder.name}/summary.md"))
+            if (folder / "review.json").is_file():
+                parts.append(f"上局工具统计：python handoff.py review {folder.name}")
             break
     return "\n".join(parts)
 
@@ -159,11 +161,33 @@ def start(name):
     return run
 
 
+def issue_kind(error):
+    for kind, pattern in (
+        (
+            "选址与道路",
+            "指定区内已安排|没有安全地块|地块不可用|道路没有扣除|道路端点|区域预览",
+        ),
+        (
+            "导航与暂停",
+            "需要返回城市主界面|请先 pause|没有可安全退出|请先退出菜单|推进要求已暂停|无法自动返回城市",
+        ),
+        ("建筑遮挡", "目标建筑被遮挡|未选中指定建筑"),
+        ("选项与命名", "请按实际法律名称|技能不可用|当前不可建造|不可用或不唯一"),
+        ("切场与中断", "未确认暂停|切换|中断|失效"),
+    ):
+        if re.search(pattern, str(error)):
+            return kind
+    return "其他"
+
+
 def review(state):
     """Summarise only calls made after this explicit start, without copying payloads."""
     stats = Counter()
     dates = []
     failed = Counter()
+    friction = Counter()
+    totals = Counter()
+    audit = Counter()
     log = ROOT / ".local/calls.jsonl"
     if log.is_file():
         if log.stat().st_size < state["offset"]:
@@ -177,13 +201,30 @@ def review(state):
                 except (ValueError, TypeError, KeyError):
                     stats["坏行"] += 1
                     continue
+                cmd = str(row.get("cmd", ""))
+                if cmd.startswith("choice "):
+                    audit["已点击选项"] += 1
+                    continue
                 stats["记录"] += 1
+                audit["显式返回步骤"] += sum(
+                    s.strip() == "back" for s in cmd.removeprefix("play ").split(";")
+                )
                 if not isinstance(payload, dict):
                     continue
+                if "中断于" in payload:
+                    audit["事件中断" if "选项" in payload else "其他等待中断"] += 1
+                if payload.get("接续"):
+                    audit["可恢复"] += 1
+                if cmd == "play go":
+                    audit["请求恢复"] += 1
                 if "error" in payload:
+                    category = issue_kind(payload["error"])
+                    friction[category] += 1
+                    if isinstance(row.get("ms"), int):
+                        totals[category] += row["ms"]
                     stats["错误"] += 1
                     command = str(row.get("cmd", "")).split()
-                    if command and command[0] in ("turn", "act", "play"):
+                    if command and command[0] in ("turn", "act", "play", "choose"):
                         failed[command[0]] += 1
                 stats["事件返回"] += int("事件" in payload)
                 stamp = payload.get("时")
@@ -197,6 +238,11 @@ def review(state):
             "日志片段": dict(stats),
             "可见时点首尾": [dates[0], dates[-1]] if dates else [],
             "报错入口": dict(failed),
+            "操作统计": dict(audit),
+            "问题分布": [
+                {"类别": k, "次数": v, "相关调用秒": round(totals[k] / 1000, 2)}
+                for k, v in friction.most_common()
+            ],
             "待提炼": list(LESSONS.values()),
         },
         ensure_ascii=False,
@@ -217,6 +263,14 @@ def finish(state, args):
         for note in state["notes"]:
             stream.write(json.dumps(note, ensure_ascii=False) + "\n")
     (folder / "summary.md").write_text("\n\n".join(summary) + "\n", encoding="utf-8")
+    report = review(state)
+    if report.startswith("{"):
+        data = json.loads(report)
+        data.pop("检查点")
+        data.pop("待提炼")
+        (folder / "review.json").write_text(
+            json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf8"
+        )
     (ROOT / ".local/handoff.json").unlink()
     return f"已归档 campaigns/{run}。按 SKILL.md 合并或修正知识条目。"
 
@@ -266,6 +320,12 @@ def main(argv=None):
             )
         if args.action == "start":
             return start(scenario(args.scenario))
+        if args.action == "review" and re.fullmatch(
+            r"[a-z][a-z0-9-]*-[0-9]{3,}", args.run
+        ):
+            report = ROOT / "campaigns" / args.run / "review.json"
+            if report.is_file():
+                return report.read_text(encoding="utf8").strip()
         state = require_run(args.run)
         if args.action == "review":
             return review(state)

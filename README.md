@@ -10,6 +10,8 @@ Windows 单机《冰汽时代》一代的本地控制器。64 位 Python 3.12+�
 
 [交接工作流](SKILL.md) 包含新局建档、决策笔记、检查点和结局提炼。[知识导航](knowledge/index.md) 按机制、决策、工程和故障分类。进行中的交接仅保存在本机，归档后可在 `campaigns/` 中共享摘要与精选决策。经验库不记录对话，不自动执行历史指令。首局《新家》有实战证据，其他剧情的勘察指引仍需实测。
 
+每局用 `python handoff.py review 战役编号` 复盘，按问题类型列出次数、相关调用耗时和事件中断。归档后可用同一命令查看 `review.json`。历史对照可执行 `python handoff.py review new-home-002`。相关耗时包括同批成功的步骤。旧记录没有单独计量 `choose`，比较时注意口径。
+
 ## 可选录制
 
 用户要求全程录制时，在主菜单用 `python rec.py start` 启动，确认状态为 recording 后再开局。游戏画面、Codex 窗口和游戏声音独立保存。战役笔记自动生成带时间的决策标记。结算后执行 `python rec.py stop` 和 `python rec.py check`。详见[双窗口录制与剪辑](capture/README.md)。
@@ -31,6 +33,14 @@ Windows 单机《冰汽时代》一代的本地控制器。64 位 Python 3.12+�
 
 **新计划首次发现紧急情况会先交还决策权。** 例如已经没有口粮时，若计划仍适用，下一次 `turn go` 可以继续。读档、换场景、外部推进过久或执行中断时，旧排程会拒绝恢复。此时查看城市状态，重新提交剩余意图。修改计划用新的 `turn '...'`，不要盲目重发已执行的批次。
 
+## 顺序计划与中断
+
+`python fp.py play 'wait 6 arrival;explore 1;wait 4 research'` 按顺序执行。遇到剧情时先读选项，用独立的 `python fp.py choose @编号` 决定。收到“接续”提示后用 `python fp.py turn` 看剩余的顺序计划，确认仍适用再执行 `python fp.py play go`。临时操作可用 `act`。重新传入步骤会覆盖旧顺序计划。顺序计划与 `turn go` 的策略分开保存。
+
+等待沿用中断前的截止时间和队伍身份。条件超时、读档、外部时间推进超过约 6 游戏分钟或动作结果不明确时停止，核对实况后只提交未做的步骤。需要新组队再按序号派遣时分两批执行，或直接使用 `recruit beacon 地名`。
+
+暂停时，高层意图可从已知的建筑、地图、科技、经济等面板返回城市。放置中、剧情选择和未知界面仍交还控制。名称按场景解析，例如 `law 晨会`、`law 邻里守望`、`ability 警卫站实体名 巡逻`，科技“空中猎人”和建筑“空中猎人小屋”可分别使用。
+
 ## 选址和时间决策
 
 `python fp.py act 'lots 决斗场'` 在当前实机打开预览，比较至多四处相隔一定距离的候选，退出预览后保持暂停。每项给出吸附后的地块、供暖距离估计、附近住宅及岗位建筑、估计新增覆盖数和可直接使用的 `site` 指令。建筑外形、蒸汽枢纽开关、供热等级和加成半径都可能改变实际结果。这里的数量是几何估算，不代表实测居民数。热区基于距塔 24 和距枢纽 22 个世界单位的初始近似。供暖设施停机时估算仍会显示距离。
@@ -40,7 +50,7 @@ Windows 单机《冰汽时代》一代的本地控制器。64 位 Python 3.12+�
 - `python fp.py deposits` 按资源定义读取地图矿点、可采集资源和余量，可附带木、钢或煤筛选。普通建筑查询的“在岗”数和实际分配人数在休息时段可能不同。
 - `shift 建筑名 long` 或 `normal` 切换延时/常规班次，`heater 建筑名 on` 或 `off` 控制加热器，`heat 1` 设置能量塔蒸汽等级，0 为停机。仅在已解锁的状态下操作。
 - `explore 1` 调用当前队伍的探索操作。剧情返回选项、存活人数和物资等已知后果，选项由 Agent 判断。`petition @编号` 打开住宅、建筑上方的市民请求。
-- `python fp.py play 'wait 6 arrival;explore 1'` 可按计划等待并继续下一步。每个 wait 的单位为游戏小时，上限 24，可加 research、built、law、arrival 表示达成条件时提前结束等待。时间到也会结束等待。play 采用游戏第三档速度，允许跨日自动存档，只自动关闭单一关闭按钮的消息框，剧情或手动暂停打断后剩余指令不保留。偏好风险阈值或持续策略时用 turn。
+- `python fp.py play 'wait 6 arrival;explore 1'` 可按计划等待并继续下一步。每个 wait 的单位为游戏小时，上限 24，可加 research、built、law、arrival 表示达成条件时提前结束等待。play 采用游戏第三档速度，允许跨日自动存档，只自动关闭单一关闭按钮的消息框。偏好风险阈值或持续策略时用 turn。
 
 ### 城市经营和科研
 
@@ -129,7 +139,7 @@ python -B bench.py --legacy
 python -B bench.py
 ```
 
-首次在全新检出中运行前先创建 `.local`。早期测试报告见 [验证记录](VALIDATION.md)，完整战役见 [首局复盘](NEW_HOME.md)。`.local/turn.json` 保存该局排程，`.local/calls.jsonl` 在本机记录 turn、act、play 命令、返回正文与耗时。两者均被 Git 忽略。`python metrics.py` 统计已记录调用，若存在本机测试用的 `.local/tokenbench` 及 o200k_base 缓存，还会离线计算指令与返回正文 Token。游戏进程不加载分词器。
+首次在全新检出中运行前先创建 `.local`。早期测试报告见 [验证记录](VALIDATION.md)，完整战役见 [首局复盘](NEW_HOME.md)。`.local/turn.json` 保存策略，`.local/play.json` 保存顺序计划，`.local/calls.jsonl` 在本机记录 turn、act、play、choose 命令、返回正文与耗时。两者均被 Git 忽略。`python metrics.py` 统计已记录调用，若存在本机测试用的 `.local/tokenbench` 及 o200k_base 缓存，还会离线计算指令与返回正文 Token。游戏进程不加载分词器。
 
 ## 参考
 

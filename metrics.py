@@ -12,6 +12,24 @@ DATA = Path(__file__).resolve().parent / ".local"
 LOG = DATA / "calls.jsonl"
 
 
+def record_choice(token, decision):
+    """A guarded click can precede an error or a long cinematic. Log it separately."""
+    options = decision["选项"]
+    record(
+        "choice " + token,
+        time.monotonic(),
+        json.dumps(
+            {
+                "事件": [s[:160] for s in decision["事件"][:4]],
+                "选项": options,
+                "不可用": decision.get("不可用", []),
+                "点击": options.get(token, token),
+            },
+            ensure_ascii=False,
+        ),
+    )
+
+
 def record(cmd, start, value):
     # Meter only the domain calls. No full snapshots, screenshots or model data.
     with suppress(OSError):
@@ -46,6 +64,8 @@ def main():
     if LOG.exists():
         for line in LOG.read_text(encoding="utf8").splitlines():
             row = json.loads(line)
+            if row["cmd"].startswith("choice "):
+                continue
             counts["调用"] += 1
             counts["毫秒"] += row["ms"]
             counts["返回字节"] += len(row["result"].encode())
